@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AEGIS // COMMAND</title>
+  <meta name="description" content="AEGIS // COMMAND - Security Operations Center" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- TOP COMMAND BAR -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L20 5.5V11C20 16.2 16.6 20.1 12 22C7.4 20.1 4 16.2 4 11V5.5L12 2Z" stroke="currentColor" stroke-width="1.4"/>
+            <path d="M12 7V12L15 14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="12" cy="12" r="2.2" stroke="currentColor" stroke-width="1.2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">AEGIS <span class="brand-sep">//</span> COMMAND</div>
+          <div class="brand-sub">SECURITY OPERATIONS CENTER</div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div class="status-pill" id="heartbeatPill" title="ESP32 heartbeat status">
+          <span class="dot dot-offline" id="heartbeatDot"></span>
+          <span class="status-pill-label">DEVICE</span>
+          <span class="status-pill-value" id="heartbeatText">OFFLINE</span>
+        </div>
+        <div class="status-pill" id="alarmPill" title="Unacknowledged alarms">
+          <span class="dot dot-amber" id="alarmDot"></span>
+          <span class="status-pill-label">ALARMS</span>
+          <span class="status-pill-value" id="alarmCount">0</span>
+        </div>
+        <div class="status-pill subtle" title="Active device">
+          <span class="status-pill-label">NODE</span>
+          <span class="status-pill-value mono" id="deviceName">AEGIS-CAM-01</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="clock-block">
+          <div class="clock-time mono" id="clockTime">--:--:--</div>
+          <div class="clock-date" id="clockDate">---</div>
+        </div>
+        <div class="arm-control">
+          <div class="arm-label">
+            <span class="arm-label-title">SYSTEM STATE</span>
+            <span class="arm-label-state" id="armStateText">ARMED</span>
+          </div>
+          <button class="arm-switch armed" id="armSwitch" aria-pressed="true" aria-label="Toggle arm state">
+            <span class="arm-switch-track">
+              <span class="arm-switch-thumb"></span>
+            </span>
+            <span class="arm-switch-text" id="armSwitchText">ARMED</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN GRID -->
+    <main class="grid">
+      <!-- SURVEILLANCE PANEL -->
+      <section class="panel panel-surveillance">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="panel-index">01</span>
+            <div>
+              <h2 class="panel-title">Live Surveillance</h2>
+              <p class="panel-sub">ESP32-CAM MJPEG feed / secure proxy</p>
+            </div>
+          </div>
+          <div class="panel-header-right">
+            <span class="badge badge-muted" id="streamBadge">STANDBY</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="video-shell" id="videoShell">
+            <div class="video-frame" id="videoFrame">
+              <img id="liveStream" class="live-stream" alt="Live camera feed" />
+              <canvas id="simCanvas" class="sim-canvas"></canvas>
+
+              <!-- HUD overlay -->
+              <div class="hud-overlay" aria-hidden="true">
+                <div class="hud-corner hud-tl"></div>
+                <div class="hud-corner hud-tr"></div>
+                <div class="hud-corner hud-bl"></div>
+                <div class="hud-corner hud-br"></div>
+                <div class="hud-crosshair">
+                  <span class="hud-cross-h"></span>
+                  <span class="hud-cross-v"></span>
+                  <span class="hud-cross-ring"></span>
+                </div>
+                <div class="hud-topline">
+                  <span class="hud-rec"><span class="hud-rec-dot"></span>REC</span>
+                  <span class="hud-cam-id mono" id="hudCamId">CAM-01</span>
+                  <span class="hud-timestamp mono" id="hudTimestamp">--:--:--</span>
+                </div>
+                <div class="hud-bottomline">
+                  <span class="mono" id="hudMeta">QVGA / MJPEG</span>
+                  <span class="mono" id="hudZoom">ZOOM 1.0x</span>
+                </div>
+                <div class="scanline"></div>
+              </div>
+
+              <div class="stream-fallback-label" id="streamFallbackLabel">
+                <span class="fallback-icon">◌</span>
+                <span id="streamFallbackText">SIMULATED FEED — ESP32 OFFLINE</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="video-controls">
+            <div class="control-group">
+              <label class="control-label">DIGITAL ZOOM</label>
+              <div class="zoom-control">
+                <button class="btn btn-ghost btn-icon" id="zoomOutBtn" title="Zoom out">−</button>
+                <input type="range" id="zoomRange" min="1" max="3" step="0.1" value="1" class="range" />
+                <button class="btn btn-ghost btn-icon" id="zoomInBtn" title="Zoom in">+</button>
+                <span class="zoom-readout mono" id="zoomReadout">1.0x</span>
+              </div>
+            </div>
+            <div class="control-group control-actions">
+              <button class="btn btn-secondary" id="flashToggleBtn">
+                <span class="btn-dot" id="flashDot"></span>
+                Flash LED
+              </button>
+              <button class="btn btn-primary" id="snapshotBtn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="vertical-align:-2px"><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.5"/><path d="M4 8h3l1.5-2h7L17 8h3v10H4V8Z" stroke="currentColor" stroke-width="1.5"/></svg>
+                Capture Snapshot
+              </button>
+            </div>
+          </div>
+          <div class="feed-meta">
+            <div class="meta-item"><span class="meta-k">IP</span><span class="meta-v mono" id="metaIp">—</span></div>
+            <div class="meta-item"><span class="meta-k">RSSI</span><span class="meta-v mono" id="metaRssi">—</span></div>
+            <div class="meta-item"><span class="meta-k">UPTIME</span><span class="meta-v mono" id="metaUptime">—</span></div>
+            <div class="meta-item"><span class="meta-k">LAST HEARTBEAT</span><span class="meta-v mono" id="metaHeartbeat">—</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RELAY COMMAND PANEL -->
+      <section class="panel panel-relay">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="panel-index">02</span>
+            <div>
+              <h2 class="panel-title">Relay Command & Control</h2>
+              <p class="panel-sub">ESP32 GPIO relay / physical output</p>
+            </div>
+          </div>
+          <div class="panel-header-right">
+            <span class="badge" id="relayBadge">RELAY OFF</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="relay-card">
+            <div class="relay-card-top">
+              <div class="relay-identity">
+                <div class="relay-icon" aria-hidden="true">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M7 7h10v10H7z" stroke="currentColor" stroke-width="1.4"/><path d="M4 12h3M17 12h3M12 4v3M12 17v3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </div>
+                <div>
+                  <div class="relay-name">RELAY 1 <span class="relay-tag">GPIO</span></div>
+                  <div class="relay-desc">Door lock / siren / floodlight output</div>
+                </div>
+              </div>
+              <div class="relay-state-indicator">
+                <span class="relay-state-dot" id="relayStateDot"></span>
+                <span class="relay-state-text mono" id="relayStateText">OFF</span>
+              </div>
+            </div>
+
+            <div class="relay-toggle-row">
+              <div class="relay-toggle-label">
+                <span class="relay-toggle-title">POWER STATE</span>
+                <span class="relay-toggle-sub">Manual override toggle</span>
+              </div>
+              <button class="toggle-switch" id="relayToggle" aria-pressed="false" aria-label="Toggle relay">
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              </button>
+            </div>
+
+            <div class="relay-divider"></div>
+
+            <div class="pulse-section">
+              <div class="pulse-section-header">
+                <span class="relay-toggle-title">MOMENTARY PULSE</span>
+                <span class="relay-toggle-sub">Timed activation with auto-off</span>
+              </div>
+              <div class="pulse-grid">
+                <button class="btn btn-pulse" data-pulse-ms="3000" id="pulse3s">
+                  <span class="pulse-btn-top">DOOR UNLOCK</span>
+                  <span class="pulse-btn-sub mono">PULSE 3s</span>
+                </button>
+                <button class="btn btn-pulse" data-pulse-ms="5000" id="pulse5s">
+                  <span class="pulse-btn-top">SIREN BURST</span>
+                  <span class="pulse-btn-sub mono">PULSE 5s</span>
+                </button>
+                <button class="btn btn-pulse" data-pulse-ms="10000" id="pulse10s">
+                  <span class="pulse-btn-top">FLOODLIGHT</span>
+                  <span class="pulse-btn-sub mono">PULSE 10s</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="relay-footer">
+              <div class="relay-footer-item">
+                <span class="meta-k">LAST CHANGED</span>
+                <span class="meta-v mono" id="relayLastChanged">—</span>
+              </div>
+              <div class="relay-footer-item">
+                <span class="meta-k">TRIGGERED BY</span>
+                <span class="meta-v mono" id="relayTriggeredBy">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="automation-card">
+            <div class="automation-header">
+              <div>
+                <div class="relay-toggle-title">AUTOMATION RULE</div>
+                <div class="relay-toggle-sub" id="ruleDescription">When CRITICAL alarm triggers → pulse relay 10s</div>
+              </div>
+              <button class="chip-toggle" id="ruleToggleBtn" aria-pressed="true">
+                <span class="chip-dot"></span>
+                <span id="ruleToggleText">ENABLED</span>
+              </button>
+            </div>
+            <div class="automation-meta mono" id="ruleMeta">Cooldown 30s · Default rule</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ANALYTICS PANEL -->
+      <section class="panel panel-analytics">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="panel-index">03</span>
+            <div>
+              <h2 class="panel-title">Operational Metrics</h2>
+              <p class="panel-sub">Live telemetry from MongoDB event store</p>
+            </div>
+          </div>
+          <div class="panel-header-right">
+            <span class="badge badge-muted mono" id="metricsWindow">24H WINDOW</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="kpi-label">EVENTS / 24H</div>
+              <div class="kpi-value mono" id="kpiEvents24h">0</div>
+              <div class="kpi-sub" id="kpiEvents1h">0 in last hour</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">CRITICAL UNACKED</div>
+              <div class="kpi-value mono danger" id="kpiCritical">0</div>
+              <div class="kpi-sub">Requires attention</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">RELAY ACTIVATIONS</div>
+              <div class="kpi-value mono cyan" id="kpiRelay">0</div>
+              <div class="kpi-sub">Last 24 hours</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">SYSTEM UPTIME</div>
+              <div class="kpi-value mono emerald" id="kpiUptime">—</div>
+              <div class="kpi-sub" id="kpiUptimeSub">Dashboard session</div>
+            </div>
+          </div>
+
+          <div class="chart-wrap">
+            <div class="chart-header">
+              <span class="chart-title">EVENT VOLUME (LAST 24 HOURS)</span>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="swatch swatch-info"></span>Info</span>
+                <span class="legend-item"><span class="swatch swatch-warn"></span>Warn</span>
+                <span class="legend-item"><span class="swatch swatch-crit"></span>Critical</span>
+              </div>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="eventsChart" height="180"></canvas>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- EVENT LOG PANEL -->
+      <section class="panel panel-log">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="panel-index">04</span>
+            <div>
+              <h2 class="panel-title">Alarm & Audit Log</h2>
+              <p class="panel-sub">Real-time SecurityEvent feed from MongoDB</p>
+            </div>
+          </div>
+          <div class="panel-header-right log-header-actions">
+            <button class="btn btn-ghost btn-small" id="ackAllBtn">Acknowledge All</button>
+          </div>
+        </div>
+        <div class="panel-body panel-body-log">
+          <div class="log-toolbar">
+            <div class="filter-group">
+              <button class="filter-btn active" data-filter="ALL">All</button>
+              <button class="filter-btn" data-filter="CRITICAL">Critical</button>
+              <button class="filter-btn" data-filter="WARN">Warn</button>
+              <button class="filter-btn" data-filter="INFO">Info</button>
+              <button class="filter-btn" data-filter="UNACKED">Unacked</button>
+            </div>
+            <div class="log-toolbar-right">
+              <label class="sound-toggle" title="Play sound on critical alarms">
+                <input type="checkbox" id="soundToggle" checked />
+                <span class="sound-toggle-ui"></span>
+                <span class="sound-toggle-label">Audio Alert</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="event-list" id="eventList">
+            <div class="event-empty" id="eventEmpty">
+              <div class="event-empty-icon">◎</div>
+              <div class="event-empty-title">No events yet</div>
+              <div class="event-empty-sub">Events from the ESP32 and operator actions will appear here in real time.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-left">
+        <span class="footer-brand">AEGIS // COMMAND</span>
+        <span class="footer-sep">•</span>
+        <span class="mono" id="footerStatus">Ready</span>
+      </div>
+      <div class="footer-right mono">
+        <span id="footerLatency">API —</span>
+        <span class="footer-sep">•</span>
+        <span>Node.js + Express + MongoDB + Socket.IO</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- SNAPSHOT / EVENT MODAL -->
+  <div class="modal" id="modal" aria-hidden="true">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-header">
+        <div>
+          <div class="modal-eyebrow" id="modalEyebrow">EVENT DETAIL</div>
+          <h3 class="modal-title" id="modalTitle">Snapshot</h3>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" id="modalClose" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody">
+        <!-- injected -->
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
