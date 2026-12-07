@@ -276,12 +276,17 @@
 
     els.liveStream.onload = markLive;
     els.liveStream.onerror = markFailed;
-    // For MJPEG, some browsers don't fire onload reliably; treat as live if no error shortly after connect.
+    // For MJPEG, some browsers don't fire onload reliably; treat as live only if it actually rendered.
     setTimeout(() => {
-      if (!settled && els.liveStream.getAttribute('src')) {
-        markLive();
+      if (!settled && els.liveStream.getAttribute('src') && (els.liveStream.naturalWidth > 0 || els.liveStream.complete)) {
+        // naturalWidth check helps avoid false-positive
       }
     }, 2000);
+    setTimeout(() => {
+      if (!settled && els.liveStream.getAttribute('src') && els.liveStream.naturalWidth > 0) {
+        markLive();
+      }
+    }, 3500);
 
     els.liveStream.src = url;
   }
@@ -298,6 +303,12 @@
   // Cloud mode fallback: continuously poll latest uploaded JPEG frame.
   function startFramePolling() {
     if (state.framePollTimer) return;
+    if (!state.streamActive) {
+      els.streamFallbackLabel.classList.remove('hidden');
+      els.streamFallbackText.textContent = 'WAITING FOR ESP32 FRAME UPLOAD...';
+      els.streamBadge.textContent = 'WAITING FOR FRAMES';
+      els.streamBadge.className = 'badge badge-amber';
+    }
     state.framePollTimer = setInterval(refreshFrameOnce, 2000);
     refreshFrameOnce();
   }
@@ -1121,8 +1132,8 @@
   async function boot() {
     tickClock();
     setInterval(tickClock, 1000);
-    initChart();
-    initSim();
+    try { initChart(); } catch (e) { console.warn('Chart init failed:', e.message); }
+    try { initSim(); } catch (e) { console.warn('Sim init failed:', e.message); }
     bindEvents();
     applyZoom(1);
 
