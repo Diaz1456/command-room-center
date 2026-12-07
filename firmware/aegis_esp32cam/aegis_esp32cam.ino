@@ -200,7 +200,9 @@ bool initCamera() {
 
   // Frame size / quality tradeoff for stability
   if (psramFound()) {
-    config.frame_size = FRAMESIZE_VGA;   // 640x480
+    // QVGA is more reliable for cloud frame uploads over HTTPS (smaller payload).
+    // Change to FRAMESIZE_VGA if your network is stable and you want higher resolution.
+    config.frame_size = FRAMESIZE_QVGA;  // 320x240
     config.jpeg_quality = 12;
     config.fb_count = 2;
     config.fb_location = CAMERA_FB_IN_PSRAM;
