@@ -6,6 +6,24 @@
 (() => {
   'use strict';
 
+  function loadMobileSettings() {
+    try {
+      const raw = localStorage.getItem('aegis.dashboard.mobile.settings');
+      if (raw) {
+        const p = JSON.parse(raw);
+        const res = ['640x480', '1280x720', '1920x1080', 'auto'].includes(p.resolution) ? p.resolution : '1280x720';
+        const fps = [15, 24, 30].includes(Number(p.frameRate)) ? Number(p.frameRate) : 30;
+        const facingMode = p.facingMode === 'user' ? 'user' : 'environment';
+        return { facingMode, resolution: res, frameRate: fps };
+      }
+    } catch (_) {}
+    return { facingMode: 'environment', resolution: '1280x720', frameRate: 30 };
+  }
+
+  function saveMobileSettings() {
+    try { localStorage.setItem('aegis.dashboard.mobile.settings', JSON.stringify(state.mobile.settings)); } catch (_) {}
+  }
+
   // -------------------- State --------------------
   const state = {
     device: null,
@@ -23,7 +41,22 @@
     config: {},
     dashboardStart: Date.now(),
     lastLatencyMs: null,
-    audioCtx: null
+    audioCtx: null,
+    user: null,
+    csrfToken: null,
+    mobile: {
+      peer: null,
+      call: null,
+      dataConn: null,
+      stream: null,
+      status: 'idle', // idle|waiting|live|disconnected|error
+      session: null,
+      actual: null,
+      settings: loadMobileSettings(),
+      recorder: null,
+      recordedChunks: [],
+      recording: false
+    }
   };
 
   // -------------------- DOM --------------------
@@ -52,6 +85,7 @@
     hudZoom: $('hudZoom'),
     hudTimestamp: $('hudTimestamp'),
     hudCamId: $('hudCamId'),
+    hudCamIdOverlay: $('hudCamIdOverlay'),
     flashToggleBtn: $('flashToggleBtn'),
     flashDot: $('flashDot'),
     snapshotBtn: $('snapshotBtn'),
@@ -87,7 +121,52 @@
     modalBody: $('modalBody'),
     toastContainer: $('toastContainer'),
     footerStatus: $('footerStatus'),
-    footerLatency: $('footerLatency')
+    footerLatency: $('footerLatency'),
+
+    // User menu / auth
+    userMenu: $('userMenu'),
+    userMenuBtn: $('userMenuBtn'),
+    userMenuDropdown: $('userMenuDropdown'),
+    userAvatar: $('userAvatar'),
+    userMenuName: $('userMenuName'),
+    userMenuFull: $('userMenuFull'),
+    userMenuRole: $('userMenuRole'),
+    openChangePasswordBtn: $('openChangePasswordBtn'),
+    logoutBtn: $('logoutBtn'),
+    changePasswordModal: $('changePasswordModal'),
+    closeChangePasswordBtn: $('closeChangePasswordBtn'),
+    changePasswordForm: $('changePasswordForm'),
+    changePasswordError: $('changePasswordError'),
+    changePasswordSuccess: $('changePasswordSuccess'),
+    changePasswordSubmitBtn: $('changePasswordSubmitBtn'),
+
+    // Mobile camera
+    addMobileCameraBtn: $('addMobileCameraBtn'),
+    reconnectMobileBtn: $('reconnectMobileBtn'),
+    mobileSnapshotBtn: $('mobileSnapshotBtn'),
+    mobileRecordBtn: $('mobileRecordBtn'),
+    mobileSettingsBtn: $('mobileSettingsBtn'),
+    mobileSettingsPanel: $('mobileSettingsPanel'),
+    mobileApplySettingsBtn: $('mobileApplySettingsBtn'),
+    mobileFacingSelect: $('mobileFacingSelect'),
+    mobileResSelect: $('mobileResSelect'),
+    mobileFpsSelect: $('mobileFpsSelect'),
+    mobileStatusBadge: $('mobileStatusBadge'),
+    mobilePlaceholder: $('mobilePlaceholder'),
+    mobilePlaceholderText: $('mobilePlaceholderText'),
+    mobileQrWrap: $('mobileQrWrap'),
+    mobileQrCode: $('mobileQrCode'),
+    mobileCameraLink: $('mobileCameraLink'),
+    mobileLive: $('mobileLive'),
+    mobilePeerLabel: $('mobilePeerLabel'),
+    mobileMetaStatus: $('mobileMetaStatus'),
+    mobileMetaRes: $('mobileMetaRes'),
+    mobileMetaFps: $('mobileMetaFps'),
+    mobileMetaFacing: $('mobileMetaFacing'),
+    mobileHudRes: $('mobileHudRes'),
+    mobileHudFps: $('mobileHudFps'),
+    mobileHudFacing: $('mobileHudFacing'),
+    mobileSettingsStatus: $('mobileSettingsStatus')
   };
 
   // -------------------- Utilities --------------------
@@ -145,16 +224,39 @@
 
   function setFooterStatus(msg) { els.footerStatus.textContent = msg; }
 
+  function getCsrfToken() {
+    if (state.csrfToken) return state.csrfToken;
+    const m = document.cookie.match(/(?:^|;\s*)aegis_csrf=([^;]+)/);
+    state.csrfToken = m ? decodeURIComponent(m[1]) : null;
+    return state.csrfToken;
+  }
+
   async function api(path, options = {}) {
     const start = performance.now();
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = { ...(options.headers || {}) };
+    const hasBody = options.body !== undefined && options.body !== null;
+    if (hasBody && !headers['Content-Type'] && !(options.body instanceof FormData) && !(options.body instanceof Blob)) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+      const csrf = getCsrfToken();
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+    }
     const res = await fetch(path, {
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-      ...options
+      credentials: 'same-origin',
+      ...options,
+      headers
     });
     state.lastLatencyMs = Math.round(performance.now() - start);
     els.footerLatency.textContent = `API ${state.lastLatencyMs}ms`;
     const contentType = res.headers.get('content-type') || '';
-    const data = contentType.includes('application/json') ? await res.json() : await res.text();
+    const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : await res.text();
+    if (res.status === 401) {
+      // session expired
+      window.location.href = '/login.html';
+      throw new Error('Authentication required');
+    }
     if (!res.ok) {
       const errMsg = (data && data.error) || (typeof data === 'string' ? data : 'Request failed');
       throw new Error(errMsg);
@@ -1013,11 +1115,55 @@
     try {
       const cfg = await api('/api/config');
       state.config = cfg;
+      if (cfg && cfg.user) {
+        state.user = cfg.user;
+        renderUserMenu();
+      }
       return cfg;
     } catch (_) {
       state.config = {};
       return state.config;
     }
+  }
+
+  async function loadMe() {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return null;
+      state.user = data.user;
+      state.csrfToken = data.csrfToken || state.csrfToken;
+      renderUserMenu();
+      return data.user;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function renderUserMenu() {
+    const user = state.user;
+    if (!user) return;
+    const name = user.username || 'operator';
+    const initials = name.slice(0, 2).toUpperCase();
+    if (els.userAvatar) els.userAvatar.textContent = initials;
+    if (els.userMenuName) els.userMenuName.textContent = name;
+    if (els.userMenuFull) els.userMenuFull.textContent = name;
+    if (els.userMenuRole) els.userMenuRole.textContent = (user.role || 'operator').toUpperCase();
+  }
+
+  function openChangePassword() {
+    if (!els.changePasswordModal) return;
+    els.changePasswordModal.classList.add('open');
+    els.changePasswordModal.setAttribute('aria-hidden', 'false');
+    if (els.changePasswordError) { els.changePasswordError.textContent = ''; els.changePasswordError.style.display = 'none'; }
+    if (els.changePasswordSuccess) { els.changePasswordSuccess.textContent = ''; els.changePasswordSuccess.style.display = 'none'; }
+    const f = els.changePasswordForm;
+    if (f) f.reset();
+  }
+  function closeChangePassword() {
+    if (!els.changePasswordModal) return;
+    els.changePasswordModal.classList.remove('open');
+    els.changePasswordModal.setAttribute('aria-hidden', 'true');
   }
 
   // -------------------- Socket.IO --------------------
@@ -1067,8 +1213,297 @@
     });
   }
 
+  // -------------------- Auth / User menu --------------------
+  function toggleUserMenu(open) {
+    if (!els.userMenuDropdown || !els.userMenuBtn) return;
+    const willOpen = typeof open === 'boolean' ? open : !els.userMenuDropdown.classList.contains('open');
+    els.userMenuDropdown.classList.toggle('open', willOpen);
+    els.userMenuBtn.setAttribute('aria-expanded', String(willOpen));
+    els.userMenuDropdown.setAttribute('aria-hidden', String(!willOpen));
+  }
+
+  async function logout() {
+    try { await api('/api/auth/logout', { method: 'POST', body: '{}' }); } catch (_) {}
+    window.location.href = '/login.html';
+  }
+
+  async function submitChangePassword(e) {
+    e.preventDefault();
+    const currentPassword = document.getElementById('currentPassword').value;
+    const newPassword = document.getElementById('newPassword').value;
+    const confirmNewPassword = document.getElementById('confirmNewPassword').value;
+    const errEl = els.changePasswordError;
+    const okEl = els.changePasswordSuccess;
+    errEl.style.display = 'none'; errEl.textContent = '';
+    okEl.style.display = 'none'; okEl.textContent = '';
+    if (!currentPassword || !newPassword || !confirmNewPassword) { errEl.textContent = 'All password fields are required.'; errEl.style.display = 'block'; return; }
+    if (newPassword !== confirmNewPassword) { errEl.textContent = 'New password and confirmation do not match.'; errEl.style.display = 'block'; return; }
+    if (newPassword === currentPassword) { errEl.textContent = 'New password must be different from current password.'; errEl.style.display = 'block'; return; }
+    if (newPassword.length < 12) { errEl.textContent = 'Password must be at least 12 characters.'; errEl.style.display = 'block'; return; }
+    els.changePasswordSubmitBtn.disabled = true;
+    els.changePasswordSubmitBtn.textContent = 'Updating...';
+    try {
+      const res = await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword, confirmNewPassword }) });
+      if (res && res.csrfToken) state.csrfToken = res.csrfToken;
+      okEl.textContent = 'Password changed. Other sessions were invalidated.'; okEl.style.display = 'block';
+      els.changePasswordForm.reset();
+      toast('Password updated', 'Your password was changed successfully.', 'INFO');
+      setTimeout(closeChangePassword, 900);
+    } catch (err) {
+      errEl.textContent = err.message || 'Could not change password.'; errEl.style.display = 'block';
+    } finally {
+      els.changePasswordSubmitBtn.disabled = false;
+      els.changePasswordSubmitBtn.textContent = 'Update Password';
+    }
+  }
+
+  // -------------------- Mobile camera (WebRTC receiver) --------------------
+  function setMobileStatus(status, text) {
+    state.mobile.status = status;
+    if (els.mobileMetaStatus) els.mobileMetaStatus.textContent = (text || status).toUpperCase();
+    if (els.mobileStatusBadge) {
+      els.mobileStatusBadge.textContent = (text || status).toUpperCase();
+      els.mobileStatusBadge.className = 'badge ' + (status === 'live' ? 'badge-ok' : status === 'waiting' ? 'badge-warn' : status === 'disconnected' ? 'badge-warn' : status === 'error' ? 'badge-danger' : 'badge-muted');
+    }
+    if (els.mobilePlaceholderText) {
+      const map = { idle:'Add a mobile camera to stream from a phone over WebRTC.', waiting:'Waiting for phone to scan QR and connect...', live:'Mobile camera is live.', disconnected:'Mobile camera disconnected. Click Reconnect to issue a new QR.', error:'Mobile camera error. Click Reconnect to try again.' };
+      els.mobilePlaceholderText.textContent = map[status] || text || status;
+    }
+    if (els.mobilePlaceholder) els.mobilePlaceholder.style.display = status === 'live' ? 'none' : 'flex';
+    if (els.mobileLive) els.mobileLive.style.opacity = status === 'live' ? '1' : '0';
+  }
+  function updateMobileActualUi(actual, settings) {
+    if (actual) state.mobile.actual = actual;
+    if (settings) { state.mobile.settings = { ...state.mobile.settings, ...settings }; saveMobileSettings(); syncMobileSettingsUi(); }
+    const a = state.mobile.actual || {};
+    const s = state.mobile.settings || {};
+    const resText = (a.width && a.height) ? `${a.width}×${a.height}` : '—';
+    const fpsText = a.frameRate ? `${Math.round(a.frameRate)} fps` : (s.frameRate ? `${s.frameRate} fps (req)` : '—');
+    const facingText = a.facingMode || s.facingMode || '—';
+    if (els.mobileMetaRes) els.mobileMetaRes.textContent = resText;
+    if (els.mobileMetaFps) els.mobileMetaFps.textContent = fpsText;
+    if (els.mobileMetaFacing) els.mobileMetaFacing.textContent = facingText;
+    if (els.mobileHudRes) els.mobileHudRes.textContent = resText;
+    if (els.mobileHudFps) els.mobileHudFps.textContent = fpsText;
+    if (els.mobileHudFacing) els.mobileHudFacing.textContent = facingText;
+  }
+  function syncMobileSettingsUi() {
+    const s = state.mobile.settings || {};
+    if (els.mobileFacingSelect) els.mobileFacingSelect.value = s.facingMode || 'environment';
+    if (els.mobileResSelect) els.mobileResSelect.value = s.resolution || '1280x720';
+    if (els.mobileFpsSelect) els.mobileFpsSelect.value = String(s.frameRate || 30);
+  }
+  function readMobileSettingsUi() {
+    const facingMode = els.mobileFacingSelect?.value === 'user' ? 'user' : 'environment';
+    const resolution = ['640x480','1280x720','1920x1080','auto'].includes(els.mobileResSelect?.value) ? els.mobileResSelect.value : '1280x720';
+    const frameRate = [15,24,30].includes(Number(els.mobileFpsSelect?.value)) ? Number(els.mobileFpsSelect.value) : 30;
+    state.mobile.settings = { facingMode, resolution, frameRate }; saveMobileSettings(); return state.mobile.settings;
+  }
+  function mobileSettingsToPayload(settings) {
+    const s = settings || state.mobile.settings || {};
+    const payload = { facingMode: s.facingMode === 'user' ? 'user' : 'environment', frameRate: [15,24,30].includes(Number(s.frameRate)) ? Number(s.frameRate) : 30 };
+    if (s.resolution === 'auto') payload.resolution = 'auto';
+    else { const m = String(s.resolution || '1280x720').match(/^(\d+)x(\d+)$/); if (m) { payload.width = Number(m[1]); payload.height = Number(m[2]); } else { payload.width = 1280; payload.height = 720; } }
+    return payload;
+  }
+  function sendMobileControl(msg) {
+    const conn = state.mobile.dataConn;
+    if (!conn || !conn.open) { if (els.mobileSettingsStatus) els.mobileSettingsStatus.textContent = 'No control channel to phone yet. Wait for connection.'; return false; }
+    try { conn.send(msg); return true; } catch (err) { console.warn('[mobile] send failed', err); return false; }
+  }
+  function pollMobileTrackSettings() {
+    const stream = state.mobile.stream; if (!stream) return;
+    const track = stream.getVideoTracks()[0]; if (!track || !track.getSettings) return;
+    const s = track.getSettings();
+    updateMobileActualUi({ width: s.width||0, height: s.height||0, frameRate: s.frameRate?Math.round(s.frameRate):0, facingMode: s.facingMode || state.mobile.settings.facingMode || '', deviceId: s.deviceId||'' });
+  }
+  async function waitForPeerOpen(peer) {
+    if (peer.open && peer.id) return peer.id;
+    return await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Peer signaling connection timed out.')), 15000);
+      peer.once('open', (id) => { clearTimeout(t); resolve(id); });
+      peer.once('error', (err) => { clearTimeout(t); reject(err); });
+    });
+  }
+  function renderMobileQr(url) {
+    if (!els.mobileQrCode) return;
+    els.mobileQrCode.innerHTML = '';
+    if (typeof QRCode === 'undefined') els.mobileQrCode.innerHTML = '<div class="muted small">QR library unavailable. Use the link below.</div>';
+    else new QRCode(els.mobileQrCode, { text: url, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M });
+    if (els.mobileQrWrap) els.mobileQrWrap.style.display = 'block';
+    if (els.mobileCameraLink) { els.mobileCameraLink.href = url; els.mobileCameraLink.textContent = url; }
+  }
+  function wireMobileDataConn(conn) {
+    state.mobile.dataConn = conn;
+    conn.on('open', () => {
+      if (els.mobileSettingsStatus) els.mobileSettingsStatus.textContent = 'Phone connected. Settings changes can be sent live.';
+      sendMobileControl({ type: 'setVideo', ...mobileSettingsToPayload(state.mobile.settings) });
+      sendMobileControl({ type: 'getStatus' });
+    });
+    conn.on('data', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'status' || msg.type === 'settings-applied' || msg.type === 'hello') {
+        if (msg.actual) updateMobileActualUi(msg.actual, msg.settings);
+        if (msg.settings && !msg.actual) updateMobileActualUi(null, msg.settings);
+        if (msg.type === 'settings-applied' && msg.ok === false && msg.error) toast('Mobile camera setting failed', msg.error, 'WARN');
+      }
+    });
+    conn.on('close', () => { if (state.mobile.dataConn === conn) state.mobile.dataConn = null; if (els.mobileSettingsStatus) els.mobileSettingsStatus.textContent = 'Control channel disconnected (video may still work).'; });
+    conn.on('error', (err) => console.warn('[mobile] data error', err));
+  }
+  function handleMobileDisconnect(reason) {
+    if (state.mobile.status === 'idle') return;
+    setMobileStatus('disconnected', 'Disconnected');
+    if (els.mobileSettingsStatus) els.mobileSettingsStatus.textContent = `Disconnected: ${reason}. Use Reconnect to issue a new QR.`;
+    if (state.mobile.stream) { try { state.mobile.stream.getTracks().forEach(t => t.stop()); } catch (_) {} state.mobile.stream = null; }
+    if (els.mobileLive) els.mobileLive.srcObject = null;
+  }
+  function ensureMobilePeer() {
+    if (state.mobile.peer && !state.mobile.peer.destroyed) return state.mobile.peer;
+    if (typeof Peer === 'undefined') throw new Error('PeerJS library not loaded.');
+    const cfg = state.config || {};
+    const peer = new Peer(undefined, {
+      host: cfg.peer?.host || window.location.hostname,
+      port: cfg.peer?.port || 443,
+      path: cfg.peer?.path || '/peerjs',
+      secure: cfg.peer?.secure !== false,
+      config: { iceServers: cfg.iceServers || [] },
+      debug: 0
+    });
+    state.mobile.peer = peer;
+    peer.on('open', (id) => { if (els.mobilePeerLabel) els.mobilePeerLabel.textContent = `PEER ${id.slice(0, 8)}`; });
+    peer.on('call', (call) => {
+      try { call.answer(); } catch (err) { console.error('Failed to answer call', err); }
+      state.mobile.call = call;
+      call.on('stream', (remoteStream) => {
+        state.mobile.stream = remoteStream;
+        if (els.mobileLive) { els.mobileLive.srcObject = remoteStream; els.mobileLive.muted = true; els.mobileLive.play().catch(() => {}); }
+        setMobileStatus('live', 'Live');
+        if (els.mobileQrWrap) els.mobileQrWrap.style.display = 'none';
+        toast('Mobile camera connected', 'Live phone stream is active.', 'INFO');
+        setTimeout(() => sendMobileControl({ type: 'getStatus' }), 500);
+        pollMobileTrackSettings();
+      });
+      call.on('close', () => handleMobileDisconnect('Call closed'));
+      call.on('error', (err) => { console.error('[mobile] call error', err); handleMobileDisconnect('Call error'); });
+    });
+    peer.on('connection', (conn) => wireMobileDataConn(conn));
+    peer.on('disconnected', () => { try { if (!peer.destroyed) peer.reconnect(); } catch (_) {} });
+    peer.on('error', (err) => {
+      console.error('[mobile] peer error', err);
+      const msg = (err && err.type) ? `Peer error: ${err.type}` : 'Peer connection error';
+      if (state.mobile.status !== 'live') { setMobileStatus('error', 'Error'); if (els.mobilePlaceholderText) els.mobilePlaceholderText.textContent = msg + '. Click Reconnect.'; }
+    });
+    return peer;
+  }
+  async function createMobileCameraSession() {
+    try {
+      if (!state.config || !state.config.peer) await loadConfig();
+      const peer = ensureMobilePeer();
+      const peerId = await waitForPeerOpen(peer);
+      setMobileStatus('waiting', 'Waiting');
+      if (els.mobilePlaceholderText) els.mobilePlaceholderText.textContent = 'Creating secure camera link...';
+      const session = await api('/api/camera/session', { method: 'POST', body: JSON.stringify({ peerId }) });
+      state.mobile.session = session;
+      renderMobileQr(session.cameraUrl);
+      if (els.mobilePlaceholderText) els.mobilePlaceholderText.textContent = 'Scan this QR code with the phone camera to connect.';
+      if (els.mobileSettingsStatus) els.mobileSettingsStatus.textContent = 'Waiting for phone to join...';
+      toast('Mobile camera link ready', 'Scan the QR code with your phone.', 'INFO');
+    } catch (err) {
+      console.error('[mobile] create session failed', err);
+      setMobileStatus('error', 'Error');
+      toast('Mobile camera setup failed', err.message || 'Could not create session', 'CRITICAL');
+      if (els.mobilePlaceholderText) els.mobilePlaceholderText.textContent = (err.message || 'Failed to create camera session') + ' Click Reconnect.';
+    }
+  }
+  async function reconnectMobileCamera() {
+    try { if (state.mobile.call) state.mobile.call.close(); } catch (_) {}
+    try { if (state.mobile.dataConn) state.mobile.dataConn.close(); } catch (_) {}
+    try { if (state.mobile.stream) state.mobile.stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    state.mobile.call = null; state.mobile.dataConn = null; state.mobile.stream = null; state.mobile.actual = null;
+    if (els.mobileLive) els.mobileLive.srcObject = null;
+    updateMobileActualUi(null, state.mobile.settings);
+    await createMobileCameraSession();
+  }
+  async function applyMobileSettings() {
+    readMobileSettingsUi();
+    const payload = { type: 'setVideo', ...mobileSettingsToPayload(state.mobile.settings) };
+    const ok = sendMobileControl(payload);
+    if (ok) { toast('Settings sent', 'Requested camera settings change on phone.', 'INFO'); if (els.mobileSettingsStatus) els.mobileSettingsStatus.textContent = 'Settings sent to phone. Waiting for confirmation...'; }
+    else toast('Not connected', 'No phone control channel. Connect a phone first.', 'WARN');
+  }
+  function takeMobileSnapshot() {
+    const video = els.mobileLive;
+    if (!video || !state.mobile.stream || state.mobile.status !== 'live') { toast('No mobile stream', 'Connect a mobile camera first.', 'WARN'); return; }
+    const w = video.videoWidth || 1280; const h = video.videoHeight || 720;
+    const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+    canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const a = document.createElement('a'); a.href = dataUrl; a.download = `mobile_snapshot_${Date.now()}.jpg`; a.click();
+    api('/api/camera-media/snapshot', { method: 'POST', body: JSON.stringify({ imageDataUrl: dataUrl, sourcePeerId: state.mobile.peer?.id || null, deviceId: 'mobile-cam-01', label: `${w}x${h}` }) })
+      .then(() => { toast('Snapshot saved', 'Mobile camera snapshot saved to uploads.', 'INFO'); loadEvents(); })
+      .catch((err) => { console.warn('Snapshot upload failed:', err.message); toast('Snapshot saved locally', 'Server save failed, but file was downloaded.', 'WARN'); });
+  }
+  async function startMobileRecording() {
+    const stream = state.mobile.stream;
+    if (!stream || state.mobile.status !== 'live') { toast('No mobile stream', 'Connect a mobile camera first.', 'WARN'); return; }
+    if (typeof MediaRecorder === 'undefined') { toast('Recording unsupported', 'MediaRecorder is not supported in this browser.', 'WARN'); return; }
+    const mimeCandidates = ['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
+    let mimeType = ''; for (const m of mimeCandidates) { if (MediaRecorder.isTypeSupported(m)) { mimeType = m; break; } }
+    try {
+      state.mobile.recordedChunks = [];
+      const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      state.mobile.recorder = rec;
+      rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) state.mobile.recordedChunks.push(e.data); };
+      rec.onstop = async () => {
+        const blob = new Blob(state.mobile.recordedChunks, { type: mimeType || 'video/webm' });
+        state.mobile.recordedChunks = []; state.mobile.recording = false;
+        if (els.mobileRecordBtn) { els.mobileRecordBtn.textContent = 'Record clip'; els.mobileRecordBtn.classList.remove('recording'); }
+        const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `mobile_clip_${Date.now()}.webm`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+        try {
+          const csrf = getCsrfToken();
+          const res = await fetch(`/api/camera-media/clip?deviceId=mobile-cam-01&sourcePeerId=${encodeURIComponent(state.mobile.peer?.id || '')}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': mimeType || 'video/webm', ...(csrf ? { 'X-CSRF-Token': csrf } : {}) }, body: blob });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Upload failed');
+          toast('Clip saved', 'Mobile clip saved to uploads.', 'INFO'); loadEvents();
+        } catch (err) { console.warn('Clip upload failed:', err.message); toast('Clip saved locally', 'Server upload failed, but clip was downloaded.', 'WARN'); }
+      };
+      rec.start(1000);
+      state.mobile.recording = true;
+      if (els.mobileRecordBtn) { els.mobileRecordBtn.textContent = 'Stop recording'; els.mobileRecordBtn.classList.add('recording'); }
+      toast('Recording started', 'Mobile stream recording is in progress.', 'INFO');
+    } catch (err) { console.error('MediaRecorder error', err); toast('Recording failed', err.message || 'Could not start recording.', 'CRITICAL'); }
+  }
+  function stopMobileRecording() { try { if (state.mobile.recorder && state.mobile.recorder.state !== 'inactive') state.mobile.recorder.stop(); } catch (err) { console.error('Stop recording error', err); } }
+  async function toggleMobileRecording() { if (state.mobile.recording) { stopMobileRecording(); return; } await startMobileRecording(); }
+
   // -------------------- Bindings --------------------
   function bindEvents() {
+    // User menu / auth
+    els.userMenuBtn?.addEventListener('click', (e) => { e.stopPropagation(); toggleUserMenu(); });
+    document.addEventListener('click', (e) => {
+      if (els.userMenu && !els.userMenu.contains(e.target)) toggleUserMenu(false);
+    });
+    els.logoutBtn?.addEventListener('click', logout);
+    els.openChangePasswordBtn?.addEventListener('click', () => { toggleUserMenu(false); openChangePassword(); });
+    els.closeChangePasswordBtn?.addEventListener('click', closeChangePassword);
+    els.changePasswordModal?.addEventListener('click', (e) => { if (e.target === els.changePasswordModal) closeChangePassword(); });
+    els.changePasswordForm?.addEventListener('submit', submitChangePassword);
+
+    // Mobile camera
+    els.addMobileCameraBtn?.addEventListener('click', createMobileCameraSession);
+    els.reconnectMobileBtn?.addEventListener('click', reconnectMobileCamera);
+    els.mobileSnapshotBtn?.addEventListener('click', takeMobileSnapshot);
+    els.mobileRecordBtn?.addEventListener('click', toggleMobileRecording);
+    els.mobileSettingsBtn?.addEventListener('click', () => {
+      if (!els.mobileSettingsPanel) return;
+      const show = els.mobileSettingsPanel.style.display === 'none' || !els.mobileSettingsPanel.style.display;
+      els.mobileSettingsPanel.style.display = show ? 'block' : 'none';
+    });
+    els.mobileApplySettingsBtn?.addEventListener('click', applyMobileSettings);
+    syncMobileSettingsUi();
+    setMobileStatus('idle', 'Idle');
+
     els.armSwitch.addEventListener('click', toggleArm);
 
     els.relayToggle.addEventListener('click', () => {
@@ -1124,7 +1559,7 @@
     els.modalBackdrop.addEventListener('click', closeModal);
     els.modalClose.addEventListener('click', closeModal);
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeModal();
+      if (e.key === 'Escape') { closeModal(); closeChangePassword(); toggleUserMenu(false); }
     });
   }
 

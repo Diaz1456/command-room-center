@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>AEGIS // Mobile Camera</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="camera-page">
+  <div class="camera-shell">
+    <header class="camera-topbar">
+      <div>
+        <p class="eyebrow">AEGIS // COMMAND</p>
+        <h1 class="camera-title">Mobile Camera Link</h1>
+        <p class="camera-sub" id="cameraSub">Verifying secure link…</p>
+      </div>
+      <div class="camera-status-pill" id="cameraStatusPill">
+        <span class="dot dot-offline" id="cameraStatusDot"></span>
+        <span id="cameraStatusText">VERIFYING</span>
+      </div>
+    </header>
+
+    <main class="camera-grid">
+      <section class="panel camera-preview-panel">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="panel-index">M</span>
+            <div>
+              <h2 class="panel-title">Local Preview</h2>
+              <p class="panel-sub">This device camera is streamed to the operator dashboard</p>
+            </div>
+          </div>
+          <div class="panel-header-right">
+            <span class="badge badge-muted" id="camLiveBadge">IDLE</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="camera-video-wrap">
+            <video id="localPreview" autoplay playsinline muted></video>
+            <div class="camera-video-overlay" id="cameraOverlay">
+              <div class="camera-overlay-msg" id="cameraOverlayMsg">Waiting for camera permission…</div>
+            </div>
+          </div>
+          <div class="camera-stats">
+            <div class="meta-item"><span class="meta-k">TARGET PEER</span><span class="meta-v mono" id="targetPeer">—</span></div>
+            <div class="meta-item"><span class="meta-k">ACTUAL RES</span><span class="meta-v mono" id="actualRes">—</span></div>
+            <div class="meta-item"><span class="meta-k">FPS</span><span class="meta-v mono" id="actualFps">—</span></div>
+            <div class="meta-item"><span class="meta-k">CAMERA</span><span class="meta-v mono" id="actualCamera">—</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel camera-controls-panel">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="panel-index">C</span>
+            <div>
+              <h2 class="panel-title">Camera Controls</h2>
+              <p class="panel-sub">Changes apply locally and update the live stream</p>
+            </div>
+          </div>
+        </div>
+        <div class="panel-body camera-controls-body">
+          <label class="field">
+            <span>Camera</span>
+            <select id="cameraFacing">
+              <option value="environment">Rear (environment)</option>
+              <option value="user">Front (user)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Specific device (optional)</span>
+            <select id="cameraDevice">
+              <option value="">Auto (by facing mode)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Resolution</span>
+            <select id="cameraResolution">
+              <option value="640x480">480p (640×480)</option>
+              <option value="1280x720" selected>720p (1280×720)</option>
+              <option value="1920x1080">1080p (1920×1080)</option>
+              <option value="auto">Auto</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Frame rate</span>
+            <select id="cameraFps">
+              <option value="15">15 fps</option>
+              <option value="24">24 fps</option>
+              <option value="30" selected>30 fps</option>
+            </select>
+          </label>
+
+          <div class="camera-actions">
+            <button class="btn btn-primary" id="applyCameraBtn">Apply / Restart Camera</button>
+            <button class="btn btn-secondary" id="switchFacingBtn">Switch Front/Rear</button>
+          </div>
+
+          <div class="camera-note">
+            <p class="muted small">Keep this page open while streaming. If the connection drops, use the dashboard “Reconnect” to issue a new QR link.</p>
+            <p class="muted small" id="cameraHint"></p>
+          </div>
+
+          <div id="cameraError" class="form-error" role="alert" aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/vendor/peerjs.min.js"></script>
+  <script src="/camera.js"></script>
+</body>
+</html>

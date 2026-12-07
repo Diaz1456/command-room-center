@@ -6,7 +6,11 @@ const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const morgan = require('morgan');
+const helmet = require('helmet');
+const cookieParser = require('cookie-parser');
+const rateLimit = require('express-rate-limit');
 const { Server } = require('socket.io');
+const { ExpressPeerServer } = require('peer');
 
 const { connectDB } = require('./config/db');
 const DeviceState = require('./models/DeviceState');
@@ -15,6 +19,10 @@ const AutomationRule = require('./models/AutomationRule');
 const DeviceCommand = require('./models/DeviceCommand');
 const { createEvent } = require('./services/eventService');
 const { captureSnapshot, getBaseUrl } = require('./services/esp32Service');
+const { requireAuth, requireAuthPage, requireCsrf, issueCsrfCookie, COOKIE_NAME } = require('./middleware/auth');
+const { router: authRouter, ensureAdminUser } = require('./routes/auth');
+const cameraRouter = require('./routes/camera');
+const cameraMediaRouter = require('./routes/cameraMedia');
 
 const devicesRouter = require('./routes/devices');
 const eventsRouter = require('./routes/events');
@@ -24,25 +32,131 @@ const automationsRouter = require('./routes/automations');
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST', 'PATCH'] }
+  cors: {
+    origin: PUBLIC_ORIGIN || true,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH']
+  }
 });
 
 app.set('io', io);
+app.set('trust proxy', 1);
+
+// Socket.IO auth (session cookie)
+io.use(async (socket, next) => {
+  try {
+    const cookieHeader = socket.request.headers.cookie || '';
+    const cookies = Object.fromEntries(cookieHeader.split(';').map(v => v.trim()).filter(Boolean).map(kv => {
+      const i = kv.indexOf('=');
+      return i === -1 ? [kv, ''] : [decodeURIComponent(kv.slice(0,i)), decodeURIComponent(kv.slice(i+1))];
+    }));
+    const token = cookies[COOKIE_NAME];
+    if (!token) return next(new Error('auth required'));
+    const jwt = require('jsonwebtoken');
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    if (payload.type !== 'session') return next(new Error('auth required'));
+    const User = require('./models/User');
+    const user = await User.findById(payload.sub).lean();
+    if (!user || (payload.tv ?? 0) !== (user.tokenVersion ?? 0)) return next(new Error('auth required'));
+    socket.data.user = { id: String(user._id), username: user.username, role: user.role };
+    next();
+  } catch (e) {
+    next(new Error('auth required'));
+  }
+});
+
+// Self-hosted PeerJS signaling server (WebRTC signaling only; media stays peer-to-peer)
+const peerServer = ExpressPeerServer(server, {
+  path: '/',
+  proxied: true,
+  allow_discovery: false,
+  alive_timeout: 60000
+});
+app.use('/peerjs', requireAuthPeerOrTokenFriendly, peerServer);
+
+// Allow peerjs signaling clients (dashboard has session cookie; sender page uses token-gated flow but peerjs needs ws access).
+// We keep this middleware permissive for /peerjs only because token is verified at app layer and Peer IDs are random.
+// The sender page itself is token-gated; dashboard is auth-gated.
+function requireAuthPeerOrTokenFriendly(req, res, next) {
+  // PeerServer uses /peerjs/peerjs/id etc; allow through. Security relies on random peer IDs + short-lived QR flow.
+  // Optionally tighten by checking Origin/Referer matches our host.
+  const origin = req.headers.origin || '';
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  if (origin) {
+    try {
+      const o = new URL(origin);
+      if (host && o.host !== host) return res.status(403).send('Forbidden origin');
+    } catch (_) { return res.status(403).send('Forbidden origin'); }
+  }
+  return next();
+}
 
 const PORT = process.env.PORT || 3000;
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/aegis_command';
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+
+// Security headers (CSP tuned for self-hosted assets + PeerJS websockets)
+app.use((req, res, next) => {
+  // Allow PeerJS websocket to same host (+ TURN/STUN endpoints are not constrained by CSP connect-src except ws/wss origins)
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const wsOrigin = (proto === 'https' ? 'wss://' : 'ws://') + host;
+  const httpOrigin = proto + '://' + host;
+  const connectSrc = ["'self'", wsOrigin, httpOrigin];
+  // Allow configured TURN host if it uses https/wss for TURN-over-TLS/TCP signaling endpoints (not required for TURN UDP, but harmless)
+  const turnUrl = process.env.TURN_URL || '';
+  const turnHostMatch = turnUrl.match(/^(?:turns?|stuns?):([^:?]+)/i);
+  if (turnHostMatch && turnHostMatch[1]) {
+    // no-op for CSP; TURN relay is negotiated via ICE, not fetch/websocket
+  }
+
+  res.locals.csp = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "style-src 'self' 'self' https://fonts.googleapis.com",
+    "style-src-elem 'self' https://fonts.googleapis.com",
+    "script-src 'self'",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    `connect-src ${connectSrc.join(' ')}`,
+    "worker-src 'self' blob:",
+    "form-action 'self'"
+  ].join('; ');
+  next();
+});
+
+app.use(helmet({
+  contentSecurityPolicy: false, // set manually per-request above to include ws origin
+  crossOriginEmbedderPolicy: false
+}));
+app.use((req, res, next) => {
+  res.setHeader('Content-Security-Policy', res.locals.csp);
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 
 // Middleware
-app.use(cors());
+app.use(cors({
+  origin: PUBLIC_ORIGIN ? [PUBLIC_ORIGIN] : true, // allow localhost/dev; production should set PUBLIC_ORIGIN
+  credentials: true
+}));
 app.use(express.json({ limit: '6mb' }));
+app.use(cookieParser());
 app.use(morgan('dev'));
 
-// Static files
-app.use(express.static(path.join(__dirname, 'public')));
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Rate limit for API auth endpoints (applied in router too)
+const apiLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 300, standardHeaders: true, legacyHeaders: false });
+app.use('/api/', apiLimiter);
+
+// Static files are mounted after auth/page routes (see below)
 
 // Latest frame endpoint (cloud mode)
-app.get('/api/latest-frame', async (req, res) => {
+app.get('/api/latest-frame', requireAuth, async (req, res) => {
   const deviceId = req.query.deviceId || 'esp32-cam-01';
   const latestPath = path.join(__dirname, 'uploads', `latest_${deviceId}.jpg`);
   if (!fs.existsSync(latestPath)) return res.status(404).json({ error: 'No frame yet' });
@@ -56,23 +170,65 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, service: 'aegis-command', time: new Date().toISOString() });
 });
 
+function getIceServers() {
+  const iceServers = [];
+  const stunUrls = (process.env.STUN_URLS || 'stun:stun.l.google.com:19302,stun:global.stun.twilio.com:3478')
+    .split(',').map(s => s.trim()).filter(Boolean);
+  if (stunUrls.length) iceServers.push({ urls: stunUrls });
+
+  const turnUrl = (process.env.TURN_URL || '').trim();
+  const turnUser = (process.env.TURN_USERNAME || '').trim();
+  const turnPass = (process.env.TURN_PASSWORD || '').trim();
+  if (turnUrl) {
+    const turn = { urls: turnUrl.split(',').map(s => s.trim()).filter(Boolean) };
+    if (turnUser) turn.username = turnUser;
+    if (turnPass) turn.credential = turnPass;
+    iceServers.push(turn);
+  }
+  return iceServers;
+}
+
+
+// Public (no auth) config for camera sender page - only ICE/peer config, no sensitive app state
+app.get('/api/camera/public-config', (req, res) => {
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0];
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const secure = proto === 'https';
+  const port = secure ? 443 : (Number((req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[1]) || 80);
+  res.json({
+    peer: {
+      host,
+      port,
+      path: '/peerjs',
+      secure
+    },
+    iceServers: getIceServers()
+  });
+});
 // Config endpoint (safe values for frontend)
-app.get('/api/config', async (req, res) => {
+app.get('/api/config', requireAuth, async (req, res) => {
   const device = await DeviceState.findOne({ deviceId: 'esp32-cam-01' }).lean();
   const cloudMode = process.env.CLOUD_MODE === 'true' || process.env.RENDER === 'true' || !!process.env.RENDER_EXTERNAL_URL;
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0];
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const secure = proto === 'https';
+  const port = secure ? 443 : (Number((req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[1]) || 80);
   res.json({
     deviceId: 'esp32-cam-01',
     streamUrl: device?.streamUrl || (process.env.ESP32_IP ? `http://${process.env.ESP32_IP}:81/stream` : ''),
     esp32Configured: !!(device?.ip || process.env.ESP32_IP),
     cloudMode,
-    pollIntervalMs: 5000
+    pollIntervalMs: 5000,
+    peer: { host, port, path: '/peerjs', secure },
+    iceServers: getIceServers(),
+    user: req.user ? req.user.toSafeJSON() : null
   });
 });
 
 // MJPEG stream proxy: GET /api/stream
 // - LAN mode: proxy ESP32 MJPEG stream
 // - Cloud mode: serve latest uploaded frame as MJPEG (ESP32 pushes frames)
-app.get('/api/stream', async (req, res) => {
+app.get('/api/stream', requireAuth, async (req, res) => {
   const device = await DeviceState.findOne({ deviceId: 'esp32-cam-01' }).lean();
   const cloudMode = process.env.CLOUD_MODE === 'true' || process.env.RENDER === 'true' || process.env.RENDER_EXTERNAL_URL;
   const ip = (device?.ip || process.env.ESP32_IP || '').trim();
@@ -198,7 +354,7 @@ function pruneSnapshots(maxFiles = 200, maxTotalBytes = 80 * 1024 * 1024) {
 // Snapshot capture:
 // - Uses latest uploaded frame when available (best for Render/cloud + motion frames)
 // - Falls back to direct LAN capture only when local mode and no frame exists
-app.post('/api/devices/:deviceId/snapshot', async (req, res) => {
+app.post('/api/devices/:deviceId/snapshot', requireAuth, requireCsrf, async (req, res) => {
   const deviceId = req.params.deviceId;
   const device = await DeviceState.findOne({ deviceId });
   if (!device) return res.status(404).json({ error: 'Device not found' });
@@ -266,16 +422,61 @@ app.post('/api/devices/:deviceId/snapshot', async (req, res) => {
   return res.status(503).json({ error: 'No frame available yet. Wait for ESP32 to upload a frame.' });
 });
 
-// API routes
-app.use('/api/devices', devicesRouter);
-app.use('/api/events', eventsRouter);
-app.use('/api/esp32', esp32Router);
-app.use('/api/automations', automationsRouter);
+// Auth (CSRF protected for state-changing cookie-auth requests; login exempted)
+app.use('/api/auth', (req, res, next) => {
+  if (req.method === 'POST' && (req.path === '/login' || req.path === '/logout')) return next();
+  // /me is GET anyway
+  return requireCsrf(req, res, next);
+}, authRouter);
 
-// SPA-ish fallback
+// API routes (dashboard/operator APIs require auth + CSRF for state changes)
+app.use('/api/devices', requireAuth, requireCsrf, devicesRouter);
+app.use('/api/events', requireAuth, requireCsrf, eventsRouter);
+app.use('/api/esp32', esp32Router); // ESP32 uses API key; also allow operator use
+app.use('/api/automations', requireAuth, requireCsrf, automationsRouter);
+app.use('/api/camera', cameraRouter); // /session protected inside; /verify is public but token-gated
+app.use('/api/camera-media', requireAuth, cameraMediaRouter); // snapshot/clip uploads from dashboard
+
+// Page routes
+app.get('/login.html', (req, res) => {
+  // if already logged in, go to dashboard
+  if (req.cookies && req.cookies.aegis_session) return res.redirect('/');
+  return res.sendFile(path.join(__dirname, 'public', 'login.html'));
+});
+app.get('/index.html', requireAuthPage, (req, res) => {
+  if (!req.cookies || !req.cookies.aegis_csrf) issueCsrfCookie(res);
+  return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+app.get('/camera.html', (req, res) => {
+  // Sender page is token-gated by /api/camera/verify client-side and token is single-use server-side.
+  res.sendFile(path.join(__dirname, 'public', 'camera.html'));
+});
+app.get('/camera', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'camera.html'));
+});
+app.get('/', requireAuthPage, (req, res) => {
+  // Issue CSRF cookie for dashboard session if missing
+  if (!req.cookies || !req.cookies.aegis_csrf) issueCsrfCookie(res);
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Static files (after route guards for root/login/camera)
+app.use(express.static(path.join(__dirname, 'public'), {
+  index: false,
+  setHeaders: (res, filePath) => {
+    // No aggressive caching for app scripts/html
+    if (filePath.endsWith('.html') || filePath.endsWith('.js') || filePath.endsWith('.css')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
+app.use('/uploads', requireAuth, express.static(path.join(__dirname, 'uploads')));
+
+// Fallback
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Not found' });
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  // protect unknown pages by default
+  return res.redirect('/');
 });
 
 // Socket.IO
@@ -378,6 +579,7 @@ async function ensureDefaults() {
 async function start() {
   try {
     await connectDB(MONGODB_URI);
+    await ensureAdminUser().catch(err => console.error('[AUTH] ensureAdminUser failed:', err.message));
     await ensureDefaults();
 
     setInterval(() => {

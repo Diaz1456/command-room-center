@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AEGIS // COMMAND - Login</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="auth-page">
+  <div class="auth-bg-grid"></div>
+  <main class="auth-wrap">
+    <section class="auth-card panel">
+      <div class="auth-brand">
+        <div class="brand-mark small" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <div>
+          <p class="eyebrow">AEGIS // COMMAND</p>
+          <h1 class="auth-title">Operator Sign In</h1>
+          <p class="auth-sub">Restricted security operations interface</p>
+        </div>
+      </div>
+
+      <form id="loginForm" class="auth-form" novalidate>
+        <label class="field">
+          <span>Username</span>
+          <input id="username" name="username" type="text" autocomplete="username" required maxlength="64" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="password" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <div id="loginError" class="form-error" role="alert" aria-live="polite"></div>
+        <button type="submit" class="btn btn-primary btn-block" id="loginBtn">Sign In</button>
+      </form>
+
+      <div class="auth-meta">
+        <p class="muted">Use the admin credentials configured on the server (`ADMIN_USERNAME` / `ADMIN_PASSWORD` on first boot).</p>
+      </div>
+    </section>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>
