@@ -590,7 +590,8 @@ void uploadFrameToBackend(bool motionTriggered) {
   payload += "}";
 
   int code = 0;
-  String url = String(BACKEND_BASE_URL) + (motionTriggered ? "/api/esp32/motion" : "/api/esp32/frame");
+  String endpoint = motionTriggered ? String("/api/esp32/motion") : String("/api/esp32/frame");
+  String url = String(BACKEND_BASE_URL) + endpoint;
   bool ok = postJson(url, payload, code, !motionTriggered);
   if (!ok) {
     Serial.printf("[%s] Upload failed (code=%d)\n", motionTriggered ? "MOTION" : "FRAME", code);
