@@ -87,8 +87,13 @@ const char* FIRMWARE_VERSION = "1.0.0";
 // ===========================
 const uint32_t HEARTBEAT_INTERVAL_MS = 15000;
 const uint32_t COMMAND_POLL_INTERVAL_MS = 5000;
+const uint32_t FRAME_UPLOAD_INTERVAL_MS = 3000; // cloud mode "live" frame push (ms)
 const uint32_t WIFI_RETRY_MS         = 5000;
 const uint16_t STREAM_PORT           = 81;
+
+// Cloud mode: when true, ESP32 periodically uploads frames to backend (/api/esp32/frame)
+// so the Render dashboard can show a near-live feed (Render cannot pull LAN MJPEG directly).
+const bool ENABLE_CLOUD_FRAME_UPLOAD = true;
 
 // Optional basic motion detection (frame-diff on downscaled grayscale).
 // Disabled by default to keep CPU/memory stable. Set to true to enable.
@@ -109,6 +114,7 @@ bool systemArmed = true; // local mirror; backend is source of truth
 
 unsigned long lastHeartbeatMs = 0;
 unsigned long lastCommandPollMs = 0;
+unsigned long lastFrameUploadMs = 0;
 unsigned long lastWifiAttemptMs = 0;
 unsigned long lastMotionCheckMs = 0;
 unsigned long lastMotionAlertMs = 0;
@@ -491,6 +497,24 @@ void sendCommandAck(const String& commandId, bool ok, const String& errMsg, cons
   postJson(url, payload, code);
 }
 
+String base64EncodeJpeg(const uint8_t* buf, size_t len) {
+  static const char* b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  String out;
+  out.reserve((len * 4) / 3 + 8);
+  size_t i = 0;
+  while (i < len) {
+    uint32_t octet_a = i < len ? buf[i++] : 0;
+    uint32_t octet_b = i < len ? buf[i++] : 0;
+    uint32_t octet_c = i < len ? buf[i++] : 0;
+    uint32_t triple = (octet_a << 16) + (octet_b << 8) + octet_c;
+    out += b64[(triple >> 18) & 0x3F];
+    out += b64[(triple >> 12) & 0x3F];
+    out += (i - 2 < len) ? b64[(triple >> 6) & 0x3F] : '=';
+    out += (i - 1 < len) ? b64[triple & 0x3F] : '=';
+  }
+  return out;
+}
+
 void uploadSnapshotToBackend(const String& reason) {
   camera_fb_t *fb = esp_camera_fb_get();
   if (!fb) {
@@ -498,24 +522,7 @@ void uploadSnapshotToBackend(const String& reason) {
     return;
   }
 
-  // Encode JPEG to base64 (simple chunked encoder)
-  static const char* b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  String imageBase64;
-  imageBase64.reserve((fb->len * 4) / 3 + 8);
-
-  size_t i = 0;
-  while (i < fb->len) {
-    uint32_t octet_a = i < fb->len ? fb->buf[i++] : 0;
-    uint32_t octet_b = i < fb->len ? fb->buf[i++] : 0;
-    uint32_t octet_c = i < fb->len ? fb->buf[i++] : 0;
-    uint32_t triple = (octet_a << 16) + (octet_b << 8) + octet_c;
-
-    imageBase64 += b64[(triple >> 18) & 0x3F];
-    imageBase64 += b64[(triple >> 12) & 0x3F];
-    imageBase64 += (i - 2 < fb->len) ? b64[(triple >> 6) & 0x3F] : '=';
-    imageBase64 += (i - 1 < fb->len) ? b64[triple & 0x3F] : '=';
-  }
-
+  String imageBase64 = base64EncodeJpeg(fb->buf, fb->len);
   esp_camera_fb_return(fb);
 
   // Build JSON payload (note: large payload; keep snapshots VGA/QVGA)
@@ -532,6 +539,40 @@ void uploadSnapshotToBackend(const String& reason) {
     Serial.printf("[SNAP] Upload failed (code=%d)\n", code);
   } else {
     Serial.println("[SNAP] Uploaded snapshot to backend");
+  }
+}
+
+void uploadFrameToBackend() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) {
+    Serial.println("[FRAME] Capture failed");
+    return;
+  }
+
+  // Keep payload manageable; if frame is too large, skip this cycle.
+  if (fb->len > 60000) {
+    esp_camera_fb_return(fb);
+    Serial.println("[FRAME] Skipped (frame too large)");
+    return;
+  }
+
+  String imageBase64 = base64EncodeJpeg(fb->buf, fb->len);
+  esp_camera_fb_return(fb);
+
+  String payload = "{";
+  payload += "\"deviceId\":\"" + String(DEVICE_ID) + "\",";
+  payload += "\"rssi\":" + String(WiFi.RSSI()) + ",";
+  payload += "\"uptimeSec\":" + String((uint32_t)(millis() / 1000)) + ",";
+  payload += "\"imageBase64\":\"" + imageBase64 + "\"";
+  payload += "}";
+
+  int code = 0;
+  String url = String(BACKEND_BASE_URL) + "/api/esp32/frame";
+  bool ok = postJson(url, payload, code);
+  if (!ok) {
+    Serial.printf("[FRAME] Upload failed (code=%d)\n", code);
   }
 }
 
@@ -787,6 +828,12 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED && (now - lastCommandPollMs >= COMMAND_POLL_INTERVAL_MS)) {
     lastCommandPollMs = now;
     pollCommands();
+  }
+
+  // Push frames to backend for Render dashboard "live" view
+  if (ENABLE_CLOUD_FRAME_UPLOAD && WiFi.status() == WL_CONNECTED && (now - lastFrameUploadMs >= FRAME_UPLOAD_INTERVAL_MS)) {
+    lastFrameUploadMs = now;
+    uploadFrameToBackend();
   }
 
   // Optional motion detection -> alert

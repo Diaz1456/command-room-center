@@ -18,6 +18,9 @@
     zoom: 1,
     streamActive: false,
     streamRetryTimer: null,
+    framePollTimer: null,
+    framePollingActive: false,
+    config: {},
     dashboardStart: Date.now(),
     lastLatencyMs: null,
     audioCtx: null
@@ -245,12 +248,15 @@
 
   // -------------------- Stream / Fallback --------------------
   function startStream() {
+    // Prefer MJPEG stream endpoint (LAN proxy mode). In cloud mode this may also work,
+    // but frame polling is more reliable for Render + uploaded frames.
     const url = `/api/stream?ts=${Date.now()}`;
     let settled = false;
 
     const markLive = () => {
       if (settled) return;
       settled = true;
+      stopFramePolling();
       state.streamActive = true;
       els.liveStream.classList.add('active');
       renderDevice(state.device);
@@ -264,6 +270,7 @@
       els.liveStream.classList.remove('active');
       els.liveStream.removeAttribute('src');
       renderDevice(state.device);
+      startFramePolling(); // cloud mode fallback (latest uploaded frame)
       scheduleStreamRetry();
     };
 
@@ -282,9 +289,56 @@
   function scheduleStreamRetry() {
     if (state.streamRetryTimer) clearTimeout(state.streamRetryTimer);
     state.streamRetryTimer = setTimeout(() => {
-      // retry if device is online or we have never succeeded
+      // If frame polling is already showing frames, don't disrupt it.
+      if (state.framePollingActive) return;
       startStream();
-    }, 8000);
+    }, 10000);
+  }
+
+  // Cloud mode fallback: continuously poll latest uploaded JPEG frame.
+  function startFramePolling() {
+    if (state.framePollTimer) return;
+    state.framePollTimer = setInterval(refreshFrameOnce, 2000);
+    refreshFrameOnce();
+  }
+
+  function stopFramePolling() {
+    if (state.framePollTimer) {
+      clearInterval(state.framePollTimer);
+      state.framePollTimer = null;
+    }
+    state.framePollingActive = false;
+  }
+
+  async function refreshFrameOnce() {
+    // If MJPEG stream is active, skip.
+    if (state.streamActive && !state.framePollingActive) return;
+    const deviceId = state.device?.deviceId || 'esp32-cam-01';
+    const url = `/uploads/latest_${encodeURIComponent(deviceId)}.jpg?ts=${Date.now()}`;
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      if (!blob || blob.size < 100) return;
+      const objUrl = URL.createObjectURL(blob);
+
+      const img = new Image();
+      img.onload = () => {
+        const oldSrc = els.liveStream.dataset.blobUrl;
+        if (oldSrc) URL.revokeObjectURL(oldSrc);
+        els.liveStream.dataset.blobUrl = objUrl;
+        els.liveStream.src = objUrl;
+        els.liveStream.classList.add('active');
+        state.streamActive = true;
+        state.framePollingActive = true;
+        renderDevice(state.device);
+        setFooterStatus('Live frame feed (cloud upload)');
+      };
+      img.onerror = () => URL.revokeObjectURL(objUrl);
+      img.src = objUrl;
+    } catch (_) {
+      // ignore; simulated canvas remains visible
+    }
   }
 
   function stopStream() {
@@ -944,6 +998,17 @@
     await Promise.allSettled([refreshDevice(), refreshStats(), loadEvents(), refreshChart(), loadRule()]);
   }
 
+  async function loadConfig() {
+    try {
+      const cfg = await api('/api/config');
+      state.config = cfg;
+      return cfg;
+    } catch (_) {
+      state.config = {};
+      return state.config;
+    }
+  }
+
   // -------------------- Socket.IO --------------------
   function initSocket() {
     if (typeof io !== 'function') {
@@ -1063,10 +1128,15 @@
 
     // Initial load
     setFooterStatus('Connecting...');
+    await loadConfig();
     await refreshAll();
 
-    // Start stream attempt
+    // Start stream attempt (MJPEG). Frame polling fallback will kick in if needed.
     startStream();
+    // In cloud deployments, also start frame polling proactively after a short delay.
+    setTimeout(() => {
+      if (!state.streamActive) startFramePolling();
+    }, 3500);
 
     // Real-time updates
     initSocket();

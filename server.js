@@ -41,6 +41,16 @@ app.use(morgan('dev'));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
+// Latest frame endpoint (cloud mode)
+app.get('/api/latest-frame', async (req, res) => {
+  const deviceId = req.query.deviceId || 'esp32-cam-01';
+  const latestPath = path.join(__dirname, 'uploads', `latest_${deviceId}.jpg`);
+  if (!fs.existsSync(latestPath)) return res.status(404).json({ error: 'No frame yet' });
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  fs.createReadStream(latestPath).pipe(res);
+});
+
 // Health
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, service: 'aegis-command', time: new Date().toISOString() });
@@ -49,55 +59,96 @@ app.get('/api/health', (req, res) => {
 // Config endpoint (safe values for frontend)
 app.get('/api/config', async (req, res) => {
   const device = await DeviceState.findOne({ deviceId: 'esp32-cam-01' }).lean();
+  const cloudMode = process.env.CLOUD_MODE === 'true' || process.env.RENDER === 'true' || !!process.env.RENDER_EXTERNAL_URL;
   res.json({
     deviceId: 'esp32-cam-01',
     streamUrl: device?.streamUrl || (process.env.ESP32_IP ? `http://${process.env.ESP32_IP}:81/stream` : ''),
     esp32Configured: !!(device?.ip || process.env.ESP32_IP),
+    cloudMode,
     pollIntervalMs: 5000
   });
 });
 
 // MJPEG stream proxy: GET /api/stream
-// Proxies the ESP32 stream through the backend so the frontend can use same-origin.
-// Falls back with 502 if ESP32 is unreachable (frontend will show simulated feed).
+// - LAN mode: proxy ESP32 MJPEG stream
+// - Cloud mode: serve latest uploaded frame as MJPEG (ESP32 pushes frames)
 app.get('/api/stream', async (req, res) => {
   const device = await DeviceState.findOne({ deviceId: 'esp32-cam-01' }).lean();
-  const base = getBaseUrl(device);
-  const streamUrl = process.env.ESP32_STREAM_URL || (base ? `${base}:81/stream` : null);
+  const cloudMode = process.env.CLOUD_MODE === 'true' || process.env.RENDER === 'true' || process.env.RENDER_EXTERNAL_URL;
+  const ip = (device?.ip || process.env.ESP32_IP || '').trim();
+  const local = !cloudMode && process.env.ESP32_DIRECT_MODE !== 'cloud' && (process.env.ESP32_DIRECT_MODE === 'lan' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|127\.|localhost)/.test(ip));
 
-  if (!streamUrl) {
-    return res.status(503).json({ error: 'ESP32 stream not configured' });
-  }
+  if (local) {
+    const base = getBaseUrl(device);
+    const streamUrl = process.env.ESP32_STREAM_URL || (base ? `${base}:81/stream` : null);
 
-  try {
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
-    const upstream = await fetch(streamUrl, {
-      signal: controller.signal,
-      headers: { 'X-API-Key': process.env.API_KEY || '' }
-    });
-    if (!upstream.ok || !upstream.body) {
-      return res.status(502).json({ error: 'Stream unavailable', status: upstream.status });
+    if (!streamUrl) {
+      return res.status(503).json({ error: 'ESP32 stream not configured' });
     }
-    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'multipart/x-mixed-replace; boundary=frame');
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Pragma', 'no-cache');
 
-    const reader = upstream.body.getReader();
-    const pump = async () => {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!res.writableEnded) res.write(Buffer.from(value));
+    try {
+      const controller = new AbortController();
+      req.on('close', () => controller.abort());
+      const upstream = await fetch(streamUrl, {
+        signal: controller.signal,
+        headers: { 'X-API-Key': process.env.API_KEY || '' }
+      });
+      if (!upstream.ok || !upstream.body) {
+        return res.status(502).json({ error: 'Stream unavailable', status: upstream.status });
       }
-      if (!res.writableEnded) res.end();
-    };
-    pump().catch(() => { if (!res.writableEnded) res.end(); });
-  } catch (err) {
-    if (!res.headersSent) {
-      res.status(502).json({ error: 'Stream proxy failed', detail: err.message });
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'multipart/x-mixed-replace; boundary=frame');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+
+      const reader = upstream.body.getReader();
+      const pump = async () => {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!res.writableEnded) res.write(Buffer.from(value));
+        }
+        if (!res.writableEnded) res.end();
+      };
+      pump().catch(() => { if (!res.writableEnded) res.end(); });
+      return;
+    } catch (err) {
+      if (!res.headersSent) {
+        return res.status(502).json({ error: 'Stream proxy failed', detail: err.message });
+      }
+      return;
     }
   }
+
+  // Cloud mode: MJPEG from latest uploaded frame
+  const latestPath = path.join(__dirname, 'uploads', `latest_${(device?.deviceId || 'esp32-cam-01')}.jpg`);
+  if (!fs.existsSync(latestPath)) {
+    return res.status(503).json({ error: 'No frame uploaded yet' });
+  }
+
+  res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=frame');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Connection', 'close');
+
+  let closed = false;
+  req.on('close', () => { closed = true; });
+
+  const sendFrame = () => {
+    if (closed || res.writableEnded) return;
+    try {
+      if (!fs.existsSync(latestPath)) return;
+      const img = fs.readFileSync(latestPath);
+      res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${img.length}\r\n\r\n`);
+      res.write(img);
+      res.write('\r\n');
+    } catch (_) {
+      // ignore transient read errors
+    }
+  };
+
+  sendFrame();
+  const timer = setInterval(sendFrame, 1000); // ~1 fps (ESP32 upload rate controls actual freshness)
+  req.on('close', () => clearInterval(timer));
 });
 
 // Snapshot capture:

@@ -192,7 +192,7 @@ router.post('/commands/:id/ack', requireApiKey, async (req, res) => {
 
 // POST /api/esp32/snapshot
 // ESP32 uploads a JPEG snapshot (base64 in JSON or raw body) for cloud mode.
-router.post('/snapshot', requireApiKey, express.json({ limit: '5mb' }), async (req, res) => {
+router.post('/snapshot', requireApiKey, express.json({ limit: '6mb' }), async (req, res) => {
   const body = req.body || {};
   const deviceId = body.deviceId || 'esp32-cam-01';
   const device = await getOrCreateDevice(deviceId);
@@ -208,6 +208,17 @@ router.post('/snapshot', requireApiKey, express.json({ limit: '5mb' }), async (r
   fs.writeFileSync(filepath, buffer);
   const snapshotUrl = `/uploads/${filename}`;
 
+  // Also update latest frame for near-live view on Render
+  const latestPath = path.join(__dirname, '..', 'uploads', `latest_${deviceId}.jpg`);
+  const tmpPath = `${latestPath}.tmp`;
+  fs.writeFileSync(tmpPath, buffer);
+  fs.renameSync(tmpPath, latestPath);
+  device.lastFrameAt = new Date();
+  device.online = true;
+  device.lastHeartbeat = new Date();
+  await device.save();
+  req.app.get('io')?.emit('device:update', device);
+
   const event = await createEvent(req, {
     type: 'INFO',
     category: 'CAMERA',
@@ -219,4 +230,35 @@ router.post('/snapshot', requireApiKey, express.json({ limit: '5mb' }), async (r
   });
 
   res.json({ ok: true, snapshotUrl, eventId: String(event._id) });
+});
+
+// POST /api/esp32/frame
+// ESP32 uploads periodic JPEG frames for cloud "live" view (Render mode).
+router.post('/frame', requireApiKey, express.json({ limit: '6mb' }), async (req, res) => {
+  const body = req.body || {};
+  const deviceId = body.deviceId || 'esp32-cam-01';
+  const device = await getOrCreateDevice(deviceId);
+
+  const imageBase64 = body.imageBase64 || body.jpegBase64;
+  if (!imageBase64) return res.status(400).json({ error: 'imageBase64 is required' });
+
+  const buffer = Buffer.from(String(imageBase64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
+  if (!buffer.length) return res.status(400).json({ error: 'Invalid image data' });
+
+  const latestPath = path.join(__dirname, '..', 'uploads', `latest_${deviceId}.jpg`);
+  const tmpPath = `${latestPath}.tmp`;
+  fs.writeFileSync(tmpPath, buffer);
+  fs.renameSync(tmpPath, latestPath);
+
+  device.lastFrameAt = new Date();
+  device.online = true;
+  device.lastHeartbeat = new Date();
+  if (body.rssi !== undefined) device.rssi = Number(body.rssi);
+  if (body.uptimeSec !== undefined) device.uptimeSec = Number(body.uptimeSec);
+  await device.save();
+
+  // Emit lightweight update (throttled by client polling anyway)
+  req.app.get('io')?.emit('frame:update', { deviceId, lastFrameAt: device.lastFrameAt });
+
+  res.json({ ok: true, lastFrameAt: device.lastFrameAt });
 });

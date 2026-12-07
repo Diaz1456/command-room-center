@@ -25,6 +25,7 @@ const DeviceStateSchema = new mongoose.Schema(
     firmwareVersion: { type: String, default: '' },
     rssi: { type: Number, default: null },
     uptimeSec: { type: Number, default: null },
+    lastFrameAt: { type: Date, default: null },
     notes: { type: String, default: '' }
   },
   { timestamps: true }
