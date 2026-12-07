@@ -126,6 +126,14 @@ static uint8_t *prevFrame = nullptr;
 static size_t prevFrameLen = 0;
 
 // ===========================
+// Forward declarations
+// ===========================
+bool postJson(const String& url, const String& payload, int &httpCodeOut, bool quiet);
+void sendCommandAck(const String& commandId, bool ok, const String& errMsg, const String& resultJson);
+void uploadFrameToBackend(bool motionTriggered);
+String base64EncodeJpeg(const uint8_t* buf, size_t len);
+
+// ===========================
 // Helpers
 // ===========================
 bool checkApiKey() {
@@ -404,7 +412,7 @@ void streamTask() {
 // ===========================
 // Backend Integration
 // ===========================
-bool postJson(const String& url, const String& payload, int &httpCodeOut, bool quiet = false) {
+bool postJson(const String& url, const String& payload, int &httpCodeOut, bool quiet) {
   if (WiFi.status() != WL_CONNECTED) return false;
 
   HTTPClient http;
@@ -457,7 +465,7 @@ void sendHeartbeat() {
 
   int code = 0;
   String url = String(BACKEND_BASE_URL) + "/api/esp32/heartbeat";
-  bool ok = postJson(url, payload, code);
+  bool ok = postJson(url, payload, code, false);
   if (!ok) {
     Serial.printf("[HEARTBEAT] Failed (code=%d)\n", code);
   }
@@ -479,7 +487,7 @@ void sendAlert(const char* type, const char* category, const char* message) {
 
   int code = 0;
   String url = String(BACKEND_BASE_URL) + "/api/esp32/alert";
-  bool ok = postJson(url, payload, code);
+  bool ok = postJson(url, payload, code, false);
   if (!ok) {
     Serial.printf("[ALERT] Failed (code=%d)\n", code);
   }
@@ -491,7 +499,7 @@ void sendAlert(const char* type, const char* category, const char* message) {
 // In cloud mode, Render cannot reach the ESP32's private LAN IP.
 // The ESP32 polls the backend for pending commands and executes them locally.
 
-void sendCommandAck(const String& commandId, bool ok, const String& errMsg, const String& resultJson = "") {
+void sendCommandAck(const String& commandId, bool ok, const String& errMsg, const String& resultJson) {
   StaticJsonDocument<512> doc;
   doc["ok"] = ok;
   if (!ok && errMsg.length() > 0) doc["error"] = errMsg;
@@ -503,7 +511,7 @@ void sendCommandAck(const String& commandId, bool ok, const String& errMsg, cons
   serializeJson(doc, payload);
   int code = 0;
   String url = String(BACKEND_BASE_URL) + "/api/esp32/commands/" + commandId + "/ack";
-  postJson(url, payload, code);
+  postJson(url, payload, code, false);
 }
 
 String base64EncodeJpeg(const uint8_t* buf, size_t len) {
@@ -543,7 +551,7 @@ void uploadSnapshotToBackend(const String& reason) {
 
   int code = 0;
   String url = String(BACKEND_BASE_URL) + "/api/esp32/snapshot";
-  bool ok = postJson(url, payload, code);
+  bool ok = postJson(url, payload, code, false);
   if (!ok) {
     Serial.printf("[SNAP] Upload failed (code=%d)\n", code);
   } else {
@@ -551,7 +559,7 @@ void uploadSnapshotToBackend(const String& reason) {
   }
 }
 
-void uploadFrameToBackend(bool motionTriggered = false) {
+void uploadFrameToBackend(bool motionTriggered) {
   if (WiFi.status() != WL_CONNECTED) return;
 
   camera_fb_t *fb = esp_camera_fb_get();
