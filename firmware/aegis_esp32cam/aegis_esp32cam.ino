@@ -91,16 +91,18 @@ const uint32_t FRAME_UPLOAD_INTERVAL_MS = 3000; // cloud mode "live" frame push 
 const uint32_t WIFI_RETRY_MS         = 5000;
 const uint16_t STREAM_PORT           = 81;
 
-// Cloud mode: when true, ESP32 periodically uploads frames to backend (/api/esp32/frame)
-// so the Render dashboard can show a near-live feed (Render cannot pull LAN MJPEG directly).
-const bool ENABLE_CLOUD_FRAME_UPLOAD = true;
+// Cloud mode frame uploads:
+// true  = periodic frames to /api/esp32/frame (near-live dashboard, more bandwidth/storage)
+// false = motion-only snapshots to /api/esp32/motion (recommended for 512MB Mongo/low bandwidth)
+const bool ENABLE_CLOUD_FRAME_UPLOAD = false;
+const bool ENABLE_MOTION_SNAPSHOT_UPLOAD = true;
 
-// Optional basic motion detection (frame-diff on downscaled grayscale).
-// Disabled by default to keep CPU/memory stable. Set to true to enable.
-const bool ENABLE_MOTION_DETECTION = false;
-const uint32_t MOTION_CHECK_INTERVAL_MS = 2000;
-const int MOTION_THRESHOLD = 25;         // average pixel delta threshold
-const uint32_t MOTION_COOLDOWN_MS = 30000;
+// Motion detection (frame-diff on JPEG buffer sample; simple demo heuristic).
+// Enabled so the camera captures/uploads a snapshot when motion is detected.
+const bool ENABLE_MOTION_DETECTION = true;
+const uint32_t MOTION_CHECK_INTERVAL_MS = 3000;
+const int MOTION_THRESHOLD = 18;         // lower = more sensitive
+const uint32_t MOTION_COOLDOWN_MS = 20000; // min time between motion snapshot uploads
 
 // ===========================
 // Globals
@@ -549,7 +551,7 @@ void uploadSnapshotToBackend(const String& reason) {
   }
 }
 
-void uploadFrameToBackend() {
+void uploadFrameToBackend(bool motionTriggered = false) {
   if (WiFi.status() != WL_CONNECTED) return;
 
   camera_fb_t *fb = esp_camera_fb_get();
@@ -559,7 +561,8 @@ void uploadFrameToBackend() {
   }
 
   // Keep payload manageable; if frame is too large, skip this cycle.
-  if (fb->len > 60000) {
+  size_t maxLen = motionTriggered ? 80000 : 60000;
+  if (fb->len > maxLen) {
     esp_camera_fb_return(fb);
     Serial.println("[FRAME] Skipped (frame too large)");
     return;
@@ -572,14 +575,19 @@ void uploadFrameToBackend() {
   payload += "\"deviceId\":\"" + String(DEVICE_ID) + "\",";
   payload += "\"rssi\":" + String(WiFi.RSSI()) + ",";
   payload += "\"uptimeSec\":" + String((uint32_t)(millis() / 1000)) + ",";
+  if (motionTriggered) {
+    payload += "\"message\":\"Motion detected - snapshot captured\",";
+  }
   payload += "\"imageBase64\":\"" + imageBase64 + "\"";
   payload += "}";
 
   int code = 0;
-  String url = String(BACKEND_BASE_URL) + "/api/esp32/frame";
-  bool ok = postJson(url, payload, code, true);
+  String url = String(BACKEND_BASE_URL) + (motionTriggered ? "/api/esp32/motion" : "/api/esp32/frame");
+  bool ok = postJson(url, payload, code, !motionTriggered);
   if (!ok) {
-    Serial.printf("[FRAME] Upload failed (code=%d) url=%s\n", code, url.c_str());
+    Serial.printf("[%s] Upload failed (code=%d)\n", motionTriggered ? "MOTION" : "FRAME", code);
+  } else if (motionTriggered) {
+    Serial.println("[MOTION] Snapshot uploaded");
   }
 }
 
@@ -853,15 +861,15 @@ void loop() {
   // Push frames to backend for Render dashboard "live" view
   if (ENABLE_CLOUD_FRAME_UPLOAD && WiFi.status() == WL_CONNECTED && (now - lastFrameUploadMs >= FRAME_UPLOAD_INTERVAL_MS)) {
     lastFrameUploadMs = now;
-    uploadFrameToBackend();
+    uploadFrameToBackend(false);
   }
 
-  // Optional motion detection -> alert
-  if (ENABLE_MOTION_DETECTION && (now - lastMotionCheckMs >= MOTION_CHECK_INTERVAL_MS)) {
+  // Motion detection -> upload snapshot + create event
+  if (ENABLE_MOTION_DETECTION && ENABLE_MOTION_SNAPSHOT_UPLOAD && (now - lastMotionCheckMs >= MOTION_CHECK_INTERVAL_MS)) {
     lastMotionCheckMs = now;
     if (checkMotion() && (now - lastMotionAlertMs >= MOTION_COOLDOWN_MS)) {
       lastMotionAlertMs = now;
-      sendAlert("WARN", "MOTION", "Motion detected by ESP32-CAM (frame delta)");
+      uploadFrameToBackend(true); // uploads to /api/esp32/motion and saves snapshot
     }
   }
 

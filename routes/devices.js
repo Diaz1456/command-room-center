@@ -142,15 +142,16 @@ router.post('/:deviceId/relay', async (req, res) => {
       commandResult = await sendRelayCommand(device, { state: action });
     }
   } else {
-    // Cloud mode (Render): queue command for ESP32 to poll
+    // Cloud mode (Render): queue command for relay controller (NodeMCU) to poll
+    const relayDeviceId = process.env.RELAY_DEVICE_ID || device.relayDeviceId || 'nodemcu-relay-01';
     const cmd = await DeviceCommand.create({
-      deviceId: device.deviceId,
+      deviceId: relayDeviceId,
       type: 'RELAY',
-      payload: { state: action, pulseMs: duration },
+      payload: { state: action, pulseMs: duration, target: 'relay1' },
       source: who,
       status: 'PENDING'
     });
-    commandResult = { ok: true, queued: true, commandId: String(cmd._id) };
+    commandResult = { ok: true, queued: true, commandId: String(cmd._id), relayDeviceId };
   }
 
   await createEvent(req, {

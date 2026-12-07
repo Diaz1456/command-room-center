@@ -146,33 +146,56 @@ router.post('/commands/:id/ack', requireApiKey, async (req, res) => {
   await cmd.save();
 
   // Reconcile device state from command result (cloud mode)
+  // Commands may be executed by a separate relay controller (NodeMCU).
+  // Update both the reporting device and the main camera device's relay state.
   const device = await getOrCreateDevice(cmd.deviceId);
+  const mainDeviceId = (cmd.payload && cmd.payload.cameraDeviceId) || process.env.MAIN_DEVICE_ID || 'esp32-cam-01';
+  const mainDevice = (cmd.deviceId === mainDeviceId) ? device : await getOrCreateDevice(mainDeviceId);
+
   if (cmd.type === 'RELAY' && ok !== false) {
     const p = cmd.payload || {};
-    if (p.state === 'on') {
-      device.relay1.state = 'ON';
-      device.relay1.lastChanged = new Date();
-      device.relay1.triggeredBy = `${cmd.source} (esp32-ack)`;
-    } else if (p.state === 'off') {
-      device.relay1.state = 'OFF';
-      device.relay1.lastChanged = new Date();
-      device.relay1.triggeredBy = `${cmd.source} (esp32-ack)`;
-    } else if (p.state === 'pulse') {
-      // pulse completed on device -> ends OFF
-      device.relay1.state = 'OFF';
-      device.relay1.lastChanged = new Date();
-      device.relay1.triggeredBy = `${cmd.source} (pulse complete)`;
-    }
+    const applyRelay = (targetDev) => {
+      if (!targetDev.relay1) targetDev.relay1 = {};
+      if (p.state === 'on') {
+        targetDev.relay1.state = 'ON';
+        targetDev.relay1.lastChanged = new Date();
+        targetDev.relay1.triggeredBy = `${cmd.source} (ack)`;
+      } else if (p.state === 'off') {
+        targetDev.relay1.state = 'OFF';
+        targetDev.relay1.lastChanged = new Date();
+        targetDev.relay1.triggeredBy = `${cmd.source} (ack)`;
+      } else if (p.state === 'pulse') {
+        // pulse completed on device -> ends OFF
+        targetDev.relay1.state = 'OFF';
+        targetDev.relay1.lastChanged = new Date();
+        targetDev.relay1.triggeredBy = `${cmd.source} (pulse complete)`;
+      }
+    };
+    applyRelay(device);
+    if (mainDevice._id.toString() !== device._id.toString()) applyRelay(mainDevice);
   }
   if (cmd.type === 'FLASH' && ok !== false) {
     const p = cmd.payload || {};
-    if (p.state === 'on' || p.state === 'off') device.flashOn = p.state === 'on';
+    if (p.state === 'on' || p.state === 'off') {
+      device.flashOn = p.state === 'on';
+      if (mainDevice._id.toString() !== device._id.toString()) mainDevice.flashOn = p.state === 'on';
+    }
   }
-  if (typeof relay1 === 'string') device.relay1.state = relay1;
-  if (typeof flashOn === 'boolean') device.flashOn = flashOn;
+  if (typeof relay1 === 'string') {
+    device.relay1.state = relay1;
+    if (mainDevice._id.toString() !== device._id.toString()) mainDevice.relay1.state = relay1;
+  }
+  if (typeof flashOn === 'boolean') {
+    device.flashOn = flashOn;
+    if (mainDevice._id.toString() !== device._id.toString()) mainDevice.flashOn = flashOn;
+  }
   device.online = true;
   device.lastHeartbeat = new Date();
   await device.save();
+  if (mainDevice._id.toString() !== device._id.toString()) {
+    await mainDevice.save();
+    req.app.get('io')?.emit('device:update', mainDevice);
+  }
   req.app.get('io')?.emit('device:update', device);
 
   await createEvent(req, {
@@ -261,4 +284,52 @@ router.post('/frame', requireApiKey, express.json({ limit: '6mb' }), async (req,
   req.app.get('io')?.emit('frame:update', { deviceId, lastFrameAt: device.lastFrameAt });
 
   res.json({ ok: true, lastFrameAt: device.lastFrameAt });
+});
+
+// POST /api/esp32/motion
+// ESP32 uploads a motion snapshot (saves image + creates event). Use this instead of frequent polling frames if desired.
+router.post('/motion', requireApiKey, express.json({ limit: '6mb' }), async (req, res) => {
+  const body = req.body || {};
+  const deviceId = body.deviceId || 'esp32-cam-01';
+  const device = await getOrCreateDevice(deviceId);
+
+  const imageBase64 = body.imageBase64 || body.jpegBase64;
+  if (!imageBase64) return res.status(400).json({ error: 'imageBase64 is required' });
+
+  const buffer = Buffer.from(String(imageBase64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
+  if (!buffer.length) return res.status(400).json({ error: 'Invalid image data' });
+
+  const filename = `motion_${deviceId}_${Date.now()}.jpg`;
+  const filepath = path.join(__dirname, '..', 'uploads', filename);
+  fs.writeFileSync(filepath, buffer);
+  const snapshotUrl = `/uploads/${filename}`;
+
+  // also refresh latest frame
+  const latestPath = path.join(__dirname, '..', 'uploads', `latest_${deviceId}.jpg`);
+  const tmpPath = `${latestPath}.tmp`;
+  fs.writeFileSync(tmpPath, buffer);
+  fs.renameSync(tmpPath, latestPath);
+
+  device.lastFrameAt = new Date();
+  device.online = true;
+  device.lastHeartbeat = new Date();
+  await device.save();
+  req.app.get('io')?.emit('device:update', device);
+
+  const event = await createEvent(req, {
+    type: body.type || 'WARN',
+    category: body.category || 'MOTION',
+    message: body.message || 'Motion detected by ESP32-CAM',
+    source: 'esp32',
+    deviceId,
+    snapshotUrl,
+    metadata: { filename, size: buffer.length, motion: true, ...(body.metadata || {}) }
+  });
+
+  const triggered = await evaluateRules(req, event).catch(err => {
+    console.error('[Automation] error:', err.message);
+    return [];
+  });
+
+  res.status(201).json({ ok: true, eventId: event._id, snapshotUrl, triggeredRules: triggered });
 });

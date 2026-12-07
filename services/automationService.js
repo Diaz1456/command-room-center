@@ -41,20 +41,21 @@ async function evaluateRules(req, event) {
     let commandResult = { ok: false, simulated: true };
     const local = isLocalEsp32(device);
     try {
+      const relayDeviceId = process.env.RELAY_DEVICE_ID || device.relayDeviceId || 'nodemcu-relay-01';
       if (action.type === 'RELAY_ON') {
         if (local) {
           commandResult = await sendRelayCommand(device, { state: 'on' });
         } else {
-          const cmd = await DeviceCommand.create({ deviceId: device.deviceId, type: 'RELAY', payload: { state: 'on' }, source: `rule:${rule.name}`, status: 'PENDING' });
-          commandResult = { ok: true, queued: true, commandId: String(cmd._id) };
+          const cmd = await DeviceCommand.create({ deviceId: relayDeviceId, type: 'RELAY', payload: { state: 'on', target }, source: `rule:${rule.name}`, status: 'PENDING' });
+          commandResult = { ok: true, queued: true, commandId: String(cmd._id), relayDeviceId };
         }
         device[target] = { ...device[target].toObject?.() || device[target], state: 'ON', lastChanged: new Date(), triggeredBy: `rule:${rule.name}` };
       } else if (action.type === 'RELAY_OFF') {
         if (local) {
           commandResult = await sendRelayCommand(device, { state: 'off' });
         } else {
-          const cmd = await DeviceCommand.create({ deviceId: device.deviceId, type: 'RELAY', payload: { state: 'off' }, source: `rule:${rule.name}`, status: 'PENDING' });
-          commandResult = { ok: true, queued: true, commandId: String(cmd._id) };
+          const cmd = await DeviceCommand.create({ deviceId: relayDeviceId, type: 'RELAY', payload: { state: 'off', target }, source: `rule:${rule.name}`, status: 'PENDING' });
+          commandResult = { ok: true, queued: true, commandId: String(cmd._id), relayDeviceId };
         }
         device[target] = { ...device[target].toObject?.() || device[target], state: 'OFF', lastChanged: new Date(), triggeredBy: `rule:${rule.name}` };
       } else {
@@ -86,18 +87,18 @@ async function evaluateRules(req, event) {
             }
           }, durationMs);
         } else {
-          // Cloud mode: queue a single PULSE command; ESP32 handles on+delay+off locally.
+          // Cloud mode: queue a single PULSE command for the NodeMCU relay controller.
           const cmd = await DeviceCommand.create({
-            deviceId: device.deviceId,
+            deviceId: relayDeviceId,
             type: 'RELAY',
-            payload: { state: 'pulse', pulseMs: durationMs },
+            payload: { state: 'pulse', pulseMs: durationMs, target },
             source: `rule:${rule.name}`,
             status: 'PENDING'
           });
-          commandResult = { ok: true, queued: true, commandId: String(cmd._id) };
+          commandResult = { ok: true, queued: true, commandId: String(cmd._id), relayDeviceId };
           device[target] = { ...device[target].toObject?.() || device[target], state: 'ON', lastChanged: new Date(), triggeredBy: `rule:${rule.name}` };
           await device.save();
-          // Optimistic auto-off in UI/state after pulse duration (ESP32 will perform actual pulse)
+          // Optimistic auto-off in UI/state after pulse duration (NodeMCU will perform actual pulse)
           setTimeout(async () => {
             try {
               const fresh = await DeviceState.findOne({ deviceId: device.deviceId });

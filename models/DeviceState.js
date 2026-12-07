@@ -22,6 +22,7 @@ const DeviceStateSchema = new mongoose.Schema(
     armed: { type: Boolean, default: true },
     flashOn: { type: Boolean, default: false },
     relay1: { type: RelaySchema, default: () => ({}) },
+    relayDeviceId: { type: String, default: 'nodemcu-relay-01' },
     firmwareVersion: { type: String, default: '' },
     rssi: { type: Number, default: null },
     uptimeSec: { type: Number, default: null },

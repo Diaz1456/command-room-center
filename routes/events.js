@@ -16,7 +16,7 @@ router.get('/', async (req, res) => {
 
   const events = await SecurityEvent.find(q)
     .sort({ timestamp: -1 })
-    .limit(Math.min(Number(limit) || 100, 500));
+    .limit(Math.min(Number(limit) || 100, 200));
   res.json(events);
 });
 

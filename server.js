@@ -34,7 +34,7 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/aegis_
 
 // Middleware
 app.use(cors());
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '6mb' }));
 app.use(morgan('dev'));
 
 // Static files
@@ -151,16 +151,76 @@ app.get('/api/stream', async (req, res) => {
   req.on('close', () => clearInterval(timer));
 });
 
+function saveSnapshotFromLatest(deviceId, reason = 'manual') {
+  const latestPath = path.join(__dirname, 'uploads', `latest_${deviceId}.jpg`);
+  if (!fs.existsSync(latestPath)) return null;
+  const buf = fs.readFileSync(latestPath);
+  if (!buf || buf.length < 100) return null;
+  const filename = `snap_${deviceId}_${Date.now()}.jpg`;
+  const filepath = path.join(__dirname, 'uploads', filename);
+  fs.writeFileSync(filepath, buf);
+  return { filename, filepath, snapshotUrl: `/uploads/${filename}`, size: buf.length, reason };
+}
+
+function listSnapshotFiles() {
+  const dir = path.join(__dirname, 'uploads');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir)
+    .filter(name => name.startsWith('snap_') && name.endsWith('.jpg'))
+    .map(name => {
+      const full = path.join(dir, name);
+      const st = fs.statSync(full);
+      return { name, full, mtimeMs: st.mtimeMs, size: st.size };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+function pruneSnapshots(maxFiles = 200, maxTotalBytes = 80 * 1024 * 1024) {
+  const files = listSnapshotFiles();
+  let total = files.reduce((s, f) => s + f.size, 0);
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const tooMany = files.length - i > maxFiles;
+    const tooBig = total > maxTotalBytes;
+    if (!tooMany && !tooBig) break;
+    // delete oldest (end of list) by iterating from end
+  }
+  // delete from oldest end
+  const oldestFirst = [...files].reverse();
+  let keptCount = files.length;
+  let keptTotal = total;
+  for (const f of oldestFirst) {
+    if (keptCount <= maxFiles && keptTotal <= maxTotalBytes) break;
+    try { fs.unlinkSync(f.full); keptCount--; keptTotal -= f.size; } catch (_) {}
+  }
+}
+
 // Snapshot capture:
-// - LAN mode: backend pulls a frame from ESP32 and saves it
-// - Cloud mode (Render): backend queues a CAPTURE command for ESP32 to upload
+// - Uses latest uploaded frame when available (best for Render/cloud + motion frames)
+// - Falls back to direct LAN capture only when local mode and no frame exists
 app.post('/api/devices/:deviceId/snapshot', async (req, res) => {
   const deviceId = req.params.deviceId;
   const device = await DeviceState.findOne({ deviceId });
   if (!device) return res.status(404).json({ error: 'Device not found' });
 
+  const cloudMode = process.env.CLOUD_MODE === 'true' || process.env.RENDER === 'true' || process.env.RENDER_EXTERNAL_URL;
   const ip = (device.ip || process.env.ESP32_IP || '').trim();
-  const local = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|127\.|localhost)/.test(ip);
+  const local = !cloudMode && process.env.ESP32_DIRECT_MODE !== 'cloud' && (process.env.ESP32_DIRECT_MODE === 'lan' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|127\.|localhost)/.test(ip));
+
+  const fromLatest = saveSnapshotFromLatest(deviceId, 'manual_snapshot');
+  if (fromLatest) {
+    pruneSnapshots();
+    const event = await createEvent(req, {
+      type: 'INFO',
+      category: 'CAMERA',
+      message: 'Manual snapshot captured',
+      source: 'operator',
+      deviceId,
+      snapshotUrl: fromLatest.snapshotUrl,
+      metadata: { filename: fromLatest.filename, size: fromLatest.size, mode: cloudMode ? 'cloud-latest-frame' : 'latest-frame' }
+    });
+    return res.json({ ok: true, snapshotUrl: fromLatest.snapshotUrl, event });
+  }
 
   if (local) {
     const result = await captureSnapshot(device);
@@ -179,6 +239,7 @@ app.post('/api/devices/:deviceId/snapshot', async (req, res) => {
     const filename = `snap_${deviceId}_${Date.now()}.jpg`;
     const filepath = path.join(__dirname, 'uploads', filename);
     fs.writeFileSync(filepath, result.buffer);
+    pruneSnapshots();
     const snapshotUrl = `/uploads/${filename}`;
 
     const event = await createEvent(req, {
@@ -194,25 +255,15 @@ app.post('/api/devices/:deviceId/snapshot', async (req, res) => {
     return res.json({ ok: true, snapshotUrl, event });
   }
 
-  // Cloud mode: queue command for ESP32 to capture+upload
-  const cmd = await DeviceCommand.create({
-    deviceId,
-    type: 'CAPTURE',
-    payload: { reason: 'manual_snapshot' },
-    source: 'operator',
-    status: 'PENDING'
-  });
-
-  const event = await createEvent(req, {
-    type: 'INFO',
+  await createEvent(req, {
+    type: 'WARN',
     category: 'CAMERA',
-    message: 'Snapshot requested (queued for ESP32 upload)',
+    message: 'Snapshot failed: no frame available yet (wait for ESP32 to come online)',
     source: 'operator',
     deviceId,
-    metadata: { commandId: String(cmd._id), mode: 'cloud-queue' }
+    metadata: { mode: cloudMode ? 'cloud' : 'unknown' }
   });
-
-  res.json({ ok: true, queued: true, commandId: String(cmd._id), event });
+  return res.status(503).json({ error: 'No frame available yet. Wait for ESP32 to upload a frame.' });
 });
 
 // API routes
@@ -235,7 +286,7 @@ io.on('connection', (socket) => {
 
 // Background job: mark devices offline if heartbeat stale
 async function markStaleDevicesOffline() {
-  const thresholdMs = 30000;
+  const thresholdMs = 60000; // allow for Render/HTTPS frame upload delays
   const cutoff = new Date(Date.now() - thresholdMs);
   const stale = await DeviceState.find({ online: true, lastHeartbeat: { $lt: cutoff } });
   for (const device of stale) {
@@ -251,6 +302,36 @@ async function markStaleDevicesOffline() {
       timestamp: new Date()
     }).then((event) => io.emit('event:new', event)).catch(() => {});
   }
+}
+
+async function pruneOldData() {
+  // Keep DB small (Atlas free tier 512MB)
+  const maxEvents = Number(process.env.MAX_EVENTS || 1000);
+  const maxCommands = Number(process.env.MAX_COMMANDS || 500);
+  const eventRetentionDays = Number(process.env.EVENT_RETENTION_DAYS || 14);
+
+  // Delete old events by age
+  const cutoff = new Date(Date.now() - eventRetentionDays * 24 * 60 * 60 * 1000);
+  await SecurityEvent.deleteMany({ timestamp: { $lt: cutoff }, acknowledged: true }).catch(() => {});
+
+  // Cap events collection by count (delete oldest)
+  const eventCount = await SecurityEvent.countDocuments().catch(() => 0);
+  if (eventCount > maxEvents) {
+    const toDelete = eventCount - maxEvents;
+    const old = await SecurityEvent.find({}, { _id: 1 }).sort({ timestamp: 1 }).limit(toDelete).lean();
+    if (old.length) await SecurityEvent.deleteMany({ _id: { $in: old.map(o => o._id) } });
+  }
+
+  // Cap commands collection
+  const cmdCount = await DeviceCommand.countDocuments().catch(() => 0);
+  if (cmdCount > maxCommands) {
+    const toDelete = cmdCount - maxCommands;
+    const old = await DeviceCommand.find({}, { _id: 1 }).sort({ createdAt: 1 }).limit(toDelete).lean();
+    if (old.length) await DeviceCommand.deleteMany({ _id: { $in: old.map(o => o._id) } });
+  }
+
+  // Prune snapshot files on disk (Render disk is ephemeral but keep it tidy)
+  try { pruneSnapshots(Number(process.env.MAX_SNAPSHOTS || 200), Number(process.env.MAX_SNAPSHOT_BYTES || 80 * 1024 * 1024)); } catch (_) {}
 }
 
 async function ensureDefaults() {
@@ -301,7 +382,11 @@ async function start() {
 
     setInterval(() => {
       markStaleDevicesOffline().catch(err => console.error('[HeartbeatMonitor]', err.message));
-    }, 10000);
+    }, 15000);
+
+    setInterval(() => {
+      pruneOldData().catch(err => console.error('[Prune]', err.message));
+    }, 30 * 60 * 1000);
 
     server.listen(PORT, () => {
       console.log(`[AEGIS] Command server listening on http://localhost:${PORT}`);
