@@ -402,7 +402,7 @@ void streamTask() {
 // ===========================
 // Backend Integration
 // ===========================
-bool postJson(const String& url, const String& payload, int &httpCodeOut) {
+bool postJson(const String& url, const String& payload, int &httpCodeOut, bool quiet = false) {
   if (WiFi.status() != WL_CONNECTED) return false;
 
   HTTPClient http;
@@ -411,6 +411,7 @@ bool postJson(const String& url, const String& payload, int &httpCodeOut) {
 
   if (url.startsWith("https://")) {
     secureClient.setInsecure(); // simple for demo; use cert pinning in production
+    secureClient.setTimeout(10000);
     http.begin(secureClient, url);
   } else {
     http.begin(plainClient, url);
@@ -418,16 +419,20 @@ bool postJson(const String& url, const String& payload, int &httpCodeOut) {
 
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-API-Key", API_KEY);
-  http.setTimeout(8000);
+  http.setTimeout(10000);
 
   int code = http.POST(payload);
   httpCodeOut = code;
   String resp = http.getString();
   http.end();
 
-  Serial.printf("[HTTP] POST %s -> %d\n", url.c_str(), code);
+  if (!quiet) {
+    Serial.printf("[HTTP] POST %s -> %d\n", url.c_str(), code);
+  } else if (code < 0 || code >= 400) {
+    Serial.printf("[HTTP] POST %s -> %d\n", url.c_str(), code);
+  }
   if (code > 0 && code >= 400) {
-    Serial.println(resp);
+    Serial.println(resp.substring(0, 160));
   }
   return (code > 0 && code < 300);
 }
@@ -572,9 +577,9 @@ void uploadFrameToBackend() {
 
   int code = 0;
   String url = String(BACKEND_BASE_URL) + "/api/esp32/frame";
-  bool ok = postJson(url, payload, code);
+  bool ok = postJson(url, payload, code, true);
   if (!ok) {
-    Serial.printf("[FRAME] Upload failed (code=%d)\n", code);
+    Serial.printf("[FRAME] Upload failed (code=%d) url=%s\n", code, url.c_str());
   }
 }
 
@@ -642,18 +647,31 @@ void pollCommands() {
 
   int code = http.GET();
   if (code != 200) {
+    String errBody = http.getString();
     http.end();
-    if (code != 204) Serial.printf("[CMD] Poll failed (code=%d)\n", code);
+    if (code != 204) {
+      Serial.printf("[CMD] Poll failed (code=%d)\n", code);
+      if (errBody.length() > 0) {
+        Serial.println(errBody.substring(0, 160));
+      }
+    }
     return;
   }
 
   String body = http.getString();
   http.end();
+  body.trim();
+
+  if (body.length() == 0) {
+    return;
+  }
 
   StaticJsonDocument<768> doc;
   DeserializationError err = deserializeJson(doc, body);
   if (err) {
-    Serial.println("[CMD] JSON parse error");
+    Serial.print("[CMD] JSON parse error: ");
+    Serial.println(err.c_str());
+    Serial.println(body.substring(0, 160));
     return;
   }
 
