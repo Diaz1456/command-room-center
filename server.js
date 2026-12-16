@@ -29,6 +29,10 @@ const eventsRouter = require('./routes/events');
 const esp32Router = require('./routes/esp32');
 const automationsRouter = require('./routes/automations');
 
+const PORT = process.env.PORT || 3000;
+const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/aegis_command';
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -91,9 +95,7 @@ function requireAuthPeerOrTokenFriendly(req, res, next) {
   return next();
 }
 
-const PORT = process.env.PORT || 3000;
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/aegis_command';
-const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+
 
 // Security headers (CSP tuned for self-hosted assets + PeerJS websockets)
 app.use((req, res, next) => {
