@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const DeviceCommandSchema = new mongoose.Schema(
   {
     deviceId: { type: String, default: 'esp32-cam-01', index: true },
-    type: { type: String, enum: ['RELAY', 'FLASH', 'CAPTURE', 'PING'], required: true },
+    type: { type: String, enum: ['RELAY', 'FLASH', 'CAPTURE', 'PING', 'SET_RESOLUTION'], required: true },
     payload: { type: mongoose.Schema.Types.Mixed, default: {} },
     status: { type: String, enum: ['PENDING', 'SENT', 'DONE', 'FAILED'], default: 'PENDING', index: true },
     source: { type: String, default: 'operator' },

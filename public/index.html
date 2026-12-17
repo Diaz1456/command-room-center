@@ -8,6 +8,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#38d6d6" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -258,7 +262,29 @@
                     <button class="btn btn-secondary" id="mobileApplySettingsBtn">Apply to phone</button>
                   </div>
                 </div>
+                <div class="mobile-settings-grid motion-settings-grid">
+                  <label class="field compact checkbox-field">
+                    <span>Dashboard motion detection</span>
+                    <input id="mobileMotionEnabled" type="checkbox" />
+                  </label>
+                  <label class="field compact">
+                    <span>Sensitivity (1-100)</span>
+                    <input id="mobileMotionSensitivity" type="number" min="1" max="100" step="1" value="45" />
+                  </label>
+                  <label class="field compact">
+                    <span>Cooldown (ms)</span>
+                    <input id="mobileMotionCooldown" type="number" min="500" max="60000" step="500" value="3000" />
+                  </label>
+                  <label class="field compact checkbox-field">
+                    <span>Save clip on motion</span>
+                    <input id="mobileMotionRecordClip" type="checkbox" />
+                  </label>
+                </div>
+                <div class="settings-actions">
+                  <button class="btn btn-ghost btn-small" id="saveMobileMotionSettingsBtn">Save motion policy</button>
+                </div>
                 <p class="muted small" id="mobileSettingsStatus">Settings are sent to the connected phone over the WebRTC data channel.</p>
+                <p class="muted small" id="mobileMotionStatus">Motion detection runs here on the received stream and uploads records through the shared motion pipeline.</p>
               </div>
 
               <div class="feed-meta">
@@ -361,6 +387,87 @@
               </button>
             </div>
             <div class="automation-meta mono" id="ruleMeta">Cooldown 30s · Default rule</div>
+          </div>
+
+          <div class="settings-card">
+            <div class="automation-header">
+              <div>
+                <div class="relay-toggle-title">SYSTEM POLICY</div>
+                <div class="relay-toggle-sub">Server-side relay source and camera resolution</div>
+              </div>
+            </div>
+            <div class="settings-grid">
+              <label class="field compact">
+                <span>Relay trigger source</span>
+                <select id="relaySourceSelect">
+                  <option value="esp32">ESP32 only</option>
+                  <option value="mobile">Mobile only</option>
+                  <option value="both">ESP32 + mobile</option>
+                  <option value="none">Disabled</option>
+                </select>
+              </label>
+              <label class="field compact">
+                <span>Debounce (ms)</span>
+                <input id="relayDebounceInput" type="number" min="250" max="60000" step="250" value="3000" />
+              </label>
+              <label class="field compact">
+                <span>ESP32 resolution</span>
+                <select id="esp32ResolutionSelect">
+                  <option value="QQVGA">QQVGA</option>
+                  <option value="QVGA">QVGA</option>
+                  <option value="CIF">CIF</option>
+                  <option value="VGA">VGA</option>
+                  <option value="SVGA">SVGA</option>
+                  <option value="XGA">XGA</option>
+                  <option value="SXGA">SXGA</option>
+                  <option value="UXGA">UXGA</option>
+                </select>
+              </label>
+              <label class="field compact">
+                <span>JPEG quality</span>
+                <input id="esp32QualityInput" type="number" min="10" max="63" step="1" value="12" />
+              </label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-secondary btn-small" id="saveSystemSettingsBtn">Save policy</button>
+              <button class="btn btn-ghost btn-small" id="applyEsp32ResolutionBtn">Apply resolution</button>
+            </div>
+            <p class="muted small" id="systemSettingsStatus">Resolution is applied directly on LAN or queued for the ESP32 in cloud mode.</p>
+          </div>
+
+          <div class="settings-card">
+            <div class="automation-header">
+              <div>
+                <div class="relay-toggle-title">RETENTION POLICY</div>
+                <div class="relay-toggle-sub">Automatic cleanup of old motion media and events</div>
+              </div>
+            </div>
+            <div class="settings-grid">
+              <label class="field compact">
+                <span>Retention (days, 0 = forever)</span>
+                <input id="retentionDaysInput" type="number" min="0" max="3650" step="1" value="30" />
+              </label>
+              <label class="field compact">
+                <span>Default mode</span>
+                <select id="retentionDryRunSelect">
+                  <option value="true">Dry run</option>
+                  <option value="false">Live deletion</option>
+                </select>
+              </label>
+              <label class="field compact">
+                <span>Env gate</span>
+                <select id="retentionEnabledSelect">
+                  <option value="false">Disabled (safe)</option>
+                  <option value="true">Enabled</option>
+                </select>
+              </label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-secondary btn-small" id="saveRetentionSettingsBtn">Save retention</button>
+              <button class="btn btn-ghost btn-small" id="runRetentionDryBtn">Dry run now</button>
+              <button class="btn btn-ghost btn-small" id="runRetentionLiveBtn">Run now</button>
+            </div>
+            <p class="muted small" id="retentionStatus">Live deletion also requires RETENTION_ENABLED=true on the server.</p>
           </div>
         </div>
       </section>
@@ -495,6 +602,7 @@
 
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
+  <script src="/pwa.js"></script>
   <script src="/socket.io/socket.io.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <!-- Change Password Modal -->

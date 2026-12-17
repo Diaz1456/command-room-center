@@ -23,6 +23,11 @@ const { requireAuth, requireAuthPage, requireCsrf, issueCsrfCookie, COOKIE_NAME 
 const { router: authRouter, ensureAdminUser } = require('./routes/auth');
 const cameraRouter = require('./routes/camera');
 const cameraMediaRouter = require('./routes/cameraMedia');
+const camerasRouter = require('./routes/cameras');
+const settingsRouter = require('./routes/settings');
+const retentionRouter = require('./routes/retention');
+const { startRetentionScheduler } = require('./services/retentionService');
+const { getSystemSettings, updateSystemSettings } = require('./services/settingsService');
 
 const devicesRouter = require('./routes/devices');
 const eventsRouter = require('./routes/events');
@@ -438,6 +443,20 @@ app.use('/api/esp32', esp32Router); // ESP32 uses API key; also allow operator u
 app.use('/api/automations', requireAuth, requireCsrf, automationsRouter);
 app.use('/api/camera', cameraRouter); // /session protected inside; /verify is public but token-gated
 app.use('/api/camera-media', requireAuth, cameraMediaRouter); // snapshot/clip uploads from dashboard
+app.use('/api/cameras', camerasRouter); // auth handled per-route (ESP32-safe where needed)
+app.use('/api/settings', settingsRouter);
+app.use('/api/admin/retention', retentionRouter);
+
+app.put('/api/sites/:id/relay-source', requireAuth, requireCsrf, async (req, res, next) => {
+  try {
+    const source = String(req.body?.relaySource || '').toLowerCase();
+    if (!['esp32', 'mobile', 'both', 'none'].includes(source)) return res.status(400).json({ error: 'relaySource must be esp32, mobile, both, or none' });
+    const settings = await updateSystemSettings({ relayTriggerSource: source });
+    return res.json({ ok: true, siteId: req.params.id, relayTriggerSource: settings.relayTriggerSource });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 // Page routes
 app.get('/login.html', (req, res) => {
@@ -591,6 +610,8 @@ async function start() {
     setInterval(() => {
       pruneOldData().catch(err => console.error('[Prune]', err.message));
     }, 30 * 60 * 1000);
+
+    startRetentionScheduler();
 
     server.listen(PORT, () => {
       console.log(`[AEGIS] Command server listening on http://localhost:${PORT}`);

@@ -3,6 +3,8 @@ const DeviceState = require('../models/DeviceState');
 const DeviceCommand = require('../models/DeviceCommand');
 const { createEvent } = require('./eventService');
 const { sendRelayCommand } = require('./esp32Service');
+const { getSystemSettings } = require('./settingsService');
+const { sourceAllowed } = require('./relayService');
 
 function isLocalEsp32(device) {
   const cloudMode = process.env.CLOUD_MODE === 'true' || process.env.RENDER === 'true' || process.env.RENDER_EXTERNAL_URL;
@@ -41,6 +43,25 @@ async function evaluateRules(req, event) {
     let commandResult = { ok: false, simulated: true };
     const local = isLocalEsp32(device);
     try {
+      // Respect Feature 2 global relay-source setting.
+      // Motion-driven events are governed by triggerRelay() in motionService; automation rules are admin-configured
+      // and are blocked only when relay source is fully OFF.
+      const settings = await getSystemSettings();
+      const motionSourceBlocked = event?.category === 'MOTION' && (event?.source === 'esp32' || event?.source === 'mobile')
+        ? !sourceAllowed(settings.relayTriggerSource, event.deviceId, 'motion')
+        : false;
+      if (settings.relayTriggerSource === 'none' || motionSourceBlocked) {
+        await createEvent(req, {
+          type: 'INFO',
+          category: 'AUTOMATION',
+          message: `Rule "${rule.name}" matched but relay source is OFF; no relay action taken`,
+          source: 'automation',
+          deviceId: device.deviceId,
+          metadata: { ruleId: rule._id, eventId: event._id, actionType: action.type }
+        });
+        continue;
+      }
+
       const relayDeviceId = process.env.RELAY_DEVICE_ID || device.relayDeviceId || 'nodemcu-relay-01';
       if (action.type === 'RELAY_ON') {
         if (local) {

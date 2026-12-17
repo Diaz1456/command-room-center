@@ -55,7 +55,27 @@
       settings: loadMobileSettings(),
       recorder: null,
       recordedChunks: [],
-      recording: false
+      recording: false,
+      motion: {
+        enabled: false,
+        settings: null,
+        canvas: null,
+        ctx: null,
+        sampleW: 64,
+        sampleH: 48,
+        prev: null,
+        lastAt: 0,
+        timer: null,
+        uploading: false
+      }
+    },
+    system: {
+      relayTriggerSource: 'esp32',
+      relayDebounceMs: 3000,
+      retentionDays: 30,
+      retentionDryRunDefault: true,
+      retentionEnabledDb: false,
+      retentionEnv: null
     }
   };
 
@@ -166,7 +186,28 @@
     mobileHudRes: $('mobileHudRes'),
     mobileHudFps: $('mobileHudFps'),
     mobileHudFacing: $('mobileHudFacing'),
-    mobileSettingsStatus: $('mobileSettingsStatus')
+    mobileSettingsStatus: $('mobileSettingsStatus'),
+
+    relaySourceSelect: $('relaySourceSelect'),
+    relayDebounceInput: $('relayDebounceInput'),
+    esp32ResolutionSelect: $('esp32ResolutionSelect'),
+    esp32QualityInput: $('esp32QualityInput'),
+    saveSystemSettingsBtn: $('saveSystemSettingsBtn'),
+    applyEsp32ResolutionBtn: $('applyEsp32ResolutionBtn'),
+    systemSettingsStatus: $('systemSettingsStatus'),
+    retentionDaysInput: $('retentionDaysInput'),
+    retentionDryRunSelect: $('retentionDryRunSelect'),
+    retentionEnabledSelect: $('retentionEnabledSelect'),
+    saveRetentionSettingsBtn: $('saveRetentionSettingsBtn'),
+    runRetentionDryBtn: $('runRetentionDryBtn'),
+    runRetentionLiveBtn: $('runRetentionLiveBtn'),
+    retentionStatus: $('retentionStatus'),
+    mobileMotionEnabled: $('mobileMotionEnabled'),
+    mobileMotionSensitivity: $('mobileMotionSensitivity'),
+    mobileMotionCooldown: $('mobileMotionCooldown'),
+    mobileMotionRecordClip: $('mobileMotionRecordClip'),
+    saveMobileMotionSettingsBtn: $('saveMobileMotionSettingsBtn'),
+    mobileMotionStatus: $('mobileMotionStatus')
   };
 
   // -------------------- Utilities --------------------
@@ -1108,7 +1149,7 @@
   }
 
   async function refreshAll() {
-    await Promise.allSettled([refreshDevice(), refreshStats(), loadEvents(), refreshChart(), loadRule()]);
+    await Promise.allSettled([refreshDevice(), refreshStats(), loadEvents(), refreshChart(), loadRule(), loadFeatureSettings()]);
   }
 
   async function loadConfig() {
@@ -1354,6 +1395,7 @@
   function handleMobileDisconnect(reason) {
     if (state.mobile.status === 'idle') return;
     setMobileStatus('disconnected', 'Disconnected');
+    syncMobileMotionDetection();
     if (els.mobileSettingsStatus) els.mobileSettingsStatus.textContent = `Disconnected: ${reason}. Use Reconnect to issue a new QR.`;
     if (state.mobile.stream) { try { state.mobile.stream.getTracks().forEach(t => t.stop()); } catch (_) {} state.mobile.stream = null; }
     if (els.mobileLive) els.mobileLive.srcObject = null;
@@ -1379,6 +1421,7 @@
         state.mobile.stream = remoteStream;
         if (els.mobileLive) { els.mobileLive.srcObject = remoteStream; els.mobileLive.muted = true; els.mobileLive.play().catch(() => {}); }
         setMobileStatus('live', 'Live');
+        syncMobileMotionDetection();
         if (els.mobileQrWrap) els.mobileQrWrap.style.display = 'none';
         toast('Mobile camera connected', 'Live phone stream is active.', 'INFO');
         setTimeout(() => sendMobileControl({ type: 'getStatus' }), 500);
@@ -1477,6 +1520,293 @@
   function stopMobileRecording() { try { if (state.mobile.recorder && state.mobile.recorder.state !== 'inactive') state.mobile.recorder.stop(); } catch (err) { console.error('Stop recording error', err); } }
   async function toggleMobileRecording() { if (state.mobile.recording) { stopMobileRecording(); return; } await startMobileRecording(); }
 
+  async function loadFeatureSettings() {
+    const [systemRes, retentionRes, esp32CamRes, mobileCamRes] = await Promise.allSettled([
+      api('/api/settings/system'),
+      api('/api/admin/retention/status'),
+      api('/api/settings/cameras/esp32-cam-01'),
+      api('/api/settings/cameras/mobile-cam-01')
+    ]);
+
+    if (systemRes.status === 'fulfilled') {
+      const s = systemRes.value;
+      state.system = {
+        relayTriggerSource: s.relayTriggerSource || 'esp32',
+        relayDebounceMs: Number(s.relayDebounceMs || 3000),
+        retentionDays: Number(s.retentionDays ?? 30),
+        retentionDryRunDefault: !!s.retentionDryRunDefault,
+        retentionEnabledDb: !!s.retentionEnabledDb,
+        retentionEnv: s.retentionEnv || null
+      };
+      if (els.relaySourceSelect) els.relaySourceSelect.value = state.system.relayTriggerSource;
+      if (els.relayDebounceInput) els.relayDebounceInput.value = String(state.system.relayDebounceMs);
+      if (els.retentionDaysInput) els.retentionDaysInput.value = String(state.system.retentionDays);
+      if (els.retentionDryRunSelect) els.retentionDryRunSelect.value = String(state.system.retentionDryRunDefault);
+      if (els.retentionEnabledSelect) els.retentionEnabledSelect.value = String(state.system.retentionEnabledDb);
+      if (els.retentionStatus && state.system.retentionEnv) {
+        els.retentionStatus.textContent = `Schedule ${state.system.retentionEnv.cron} · env gate ${state.system.retentionEnv.enabled ? 'ON' : 'OFF'} · ${state.system.retentionEnv.dryRunDefault ? 'dry-run default' : 'live default'}`;
+      }
+    }
+
+    if (esp32CamRes.status === 'fulfilled') {
+      const s = esp32CamRes.value;
+      if (els.esp32ResolutionSelect) els.esp32ResolutionSelect.value = (s.resolution || 'VGA').toUpperCase();
+      if (els.esp32QualityInput) els.esp32QualityInput.value = String(s.jpegQuality ?? 12);
+    }
+
+    if (mobileCamRes.status === 'fulfilled') {
+      const md = mobileCamRes.value.motionDetection || {};
+      state.mobile.motion.settings = md;
+      state.mobile.motion.enabled = !!md.enabled;
+      if (els.mobileMotionEnabled) els.mobileMotionEnabled.checked = !!md.enabled;
+      if (els.mobileMotionSensitivity) els.mobileMotionSensitivity.value = String(md.sensitivity ?? 45);
+      if (els.mobileMotionCooldown) els.mobileMotionCooldown.value = String(md.cooldownMs ?? 3000);
+      if (els.mobileMotionRecordClip) els.mobileMotionRecordClip.checked = !!md.recordClip;
+      syncMobileMotionDetection();
+    }
+
+    if (retentionRes.status === 'fulfilled' && Array.isArray(retentionRes.value.lastRuns) && retentionRes.value.lastRuns.length && els.retentionStatus) {
+      const last = retentionRes.value.lastRuns[0];
+      els.retentionStatus.textContent = `${els.retentionStatus.textContent} · last run ${fmtRelative(last.startedAt)} (${last.status}, ${last.deleted || 0} deleted)`;
+    }
+  }
+
+  async function saveSystemPolicy() {
+    if (!els.relaySourceSelect || !els.relayDebounceInput) return;
+    const source = String(els.relaySourceSelect.value);
+    const debounceMs = Number(els.relayDebounceInput.value);
+    if (!['esp32', 'mobile', 'both', 'none'].includes(source)) {
+      if (els.systemSettingsStatus) els.systemSettingsStatus.textContent = 'Invalid relay source.';
+      return;
+    }
+    if (!Number.isFinite(debounceMs) || debounceMs < 250 || debounceMs > 60000) {
+      if (els.systemSettingsStatus) els.systemSettingsStatus.textContent = 'Debounce must be between 250 and 60000 ms.';
+      return;
+    }
+    try {
+      await api('/api/settings/system', { method: 'PATCH', body: JSON.stringify({ relayTriggerSource: source, relayDebounceMs: debounceMs }) });
+      state.system.relayTriggerSource = source;
+      state.system.relayDebounceMs = debounceMs;
+      if (els.systemSettingsStatus) els.systemSettingsStatus.textContent = `Policy saved · ${source} · ${debounceMs}ms debounce`;
+      toast('Policy saved', 'Relay trigger policy updated.', 'INFO');
+    } catch (err) {
+      if (els.systemSettingsStatus) els.systemSettingsStatus.textContent = err.message || 'Save failed';
+    }
+  }
+
+  async function applyEsp32Resolution() {
+    if (!els.esp32ResolutionSelect || !els.esp32QualityInput) return;
+    const resolution = String(els.esp32ResolutionSelect.value);
+    const jpegQuality = Number(els.esp32QualityInput.value);
+    if (!Number.isFinite(jpegQuality) || jpegQuality < 10 || jpegQuality > 63) {
+      if (els.systemSettingsStatus) els.systemSettingsStatus.textContent = 'JPEG quality must be between 10 and 63.';
+      return;
+    }
+    if (els.systemSettingsStatus) els.systemSettingsStatus.textContent = 'Applying resolution…';
+    try {
+      const data = await api('/api/cameras/esp32-cam-01/esp32/resolution', {
+        method: 'POST',
+        body: JSON.stringify({ resolution, jpegQuality })
+      });
+      const applied = data.applied || {};
+      if (els.systemSettingsStatus) {
+        els.systemSettingsStatus.textContent = data.mode === 'cloud-queue'
+          ? `Queued ${resolution} q=${jpegQuality}; ESP32 will apply on next poll.`
+          : `Applied ${applied.frameSize || resolution} q=${applied.quality ?? jpegQuality}.`;
+      }
+      toast('Resolution update', data.mode === 'cloud-queue' ? 'Queued for ESP32.' : 'Applied on ESP32.', 'INFO');
+    } catch (err) {
+      if (els.systemSettingsStatus) els.systemSettingsStatus.textContent = err.message || 'Resolution update failed';
+      toast('Resolution failed', err.message || 'Could not update ESP32', 'CRITICAL');
+    }
+  }
+
+  async function saveRetentionPolicy() {
+    if (!els.retentionDaysInput || !els.retentionDryRunSelect || !els.retentionEnabledSelect) return;
+    const payload = {
+      retentionDays: Number(els.retentionDaysInput.value),
+      retentionDryRunDefault: els.retentionDryRunSelect.value === 'true',
+      retentionEnabled: els.retentionEnabledSelect.value === 'true'
+    };
+    if (!Number.isFinite(payload.retentionDays) || payload.retentionDays < 0 || payload.retentionDays > 3650) {
+      if (els.retentionStatus) els.retentionStatus.textContent = 'Retention must be between 0 and 3650 days.';
+      return;
+    }
+    try {
+      await api('/api/admin/retention/settings', { method: 'PATCH', body: JSON.stringify(payload) });
+      state.system.retentionDays = payload.retentionDays;
+      state.system.retentionDryRunDefault = payload.retentionDryRunDefault;
+      state.system.retentionEnabledDb = payload.retentionEnabled;
+      if (els.retentionStatus) els.retentionStatus.textContent = 'Retention policy saved. Live deletion still requires RETENTION_ENABLED=true on the server.';
+      toast('Retention saved', 'Retention policy updated.', 'INFO');
+    } catch (err) {
+      if (els.retentionStatus) els.retentionStatus.textContent = err.message || 'Save failed';
+    }
+  }
+
+  async function runRetentionNow(dryRun) {
+    if (els.retentionStatus) els.retentionStatus.textContent = dryRun ? 'Running dry run…' : 'Running deletion…';
+    try {
+      const result = await api('/api/admin/retention/run', { method: 'POST', body: JSON.stringify({ dryRun }) });
+      const run = result.run || {};
+      if (els.retentionStatus) {
+        els.retentionStatus.textContent = result.skipped
+          ? `Skipped: ${result.reason}`
+          : `${dryRun ? 'Dry run' : 'Run'} complete · scanned ${run.scanned || 0} · ${dryRun ? 'would delete' : 'deleted'} ${run.deleted || 0} · freed ${run.freedBytes || 0} bytes`;
+      }
+      toast(dryRun ? 'Dry run complete' : 'Retention run complete', `${run.deleted || 0} events processed.`, 'INFO');
+    } catch (err) {
+      if (els.retentionStatus) els.retentionStatus.textContent = err.message || 'Retention run failed';
+    }
+  }
+
+  function readMobileMotionPolicy() {
+    const sensitivity = Math.min(100, Math.max(1, Number(els.mobileMotionSensitivity?.value || 45)));
+    const cooldownMs = Math.min(60000, Math.max(500, Number(els.mobileMotionCooldown?.value || 3000)));
+    return {
+      enabled: !!els.mobileMotionEnabled?.checked,
+      sensitivity,
+      minChangedRatio: Math.max(0.001, sensitivity / 5000),
+      cooldownMs,
+      recordClip: !!els.mobileMotionRecordClip?.checked,
+      clipMs: 5000,
+      zone: { enabled: false, x: 0, y: 0, w: 1, h: 1 }
+    };
+  }
+
+  async function saveMobileMotionPolicy() {
+    const policy = readMobileMotionPolicy();
+    try {
+      await api('/api/settings/cameras/mobile-cam-01', { method: 'PATCH', body: JSON.stringify({ motionDetection: policy }) });
+      state.mobile.motion.settings = policy;
+      state.mobile.motion.enabled = policy.enabled;
+      syncMobileMotionDetection();
+      if (els.mobileMotionStatus) els.mobileMotionStatus.textContent = `Motion policy saved · ${policy.enabled ? 'enabled' : 'disabled'} · sensitivity ${policy.sensitivity} · cooldown ${policy.cooldownMs}ms`;
+      toast('Motion policy saved', policy.enabled ? 'Dashboard motion detection enabled.' : 'Dashboard motion detection disabled.', 'INFO');
+    } catch (err) {
+      if (els.mobileMotionStatus) els.mobileMotionStatus.textContent = err.message || 'Save failed';
+    }
+  }
+
+  function motionSampleCanvas() {
+    const m = state.mobile.motion;
+    if (!m.canvas) {
+      m.canvas = document.createElement('canvas');
+      m.canvas.width = m.sampleW;
+      m.canvas.height = m.sampleH;
+      m.ctx = m.canvas.getContext('2d', { willReadFrequently: true });
+    }
+    return m.canvas;
+  }
+
+  function recordMotionClip(ms) {
+    return new Promise((resolve) => {
+      const stream = state.mobile.stream;
+      if (!stream || typeof MediaRecorder === 'undefined' || state.mobile.recording) return resolve(null);
+      const candidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+      const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      let rec;
+      try { rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined); } catch (_) { return resolve(null); }
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.onerror = () => resolve(null);
+      rec.onstop = () => resolve(chunks.length ? new Blob(chunks, { type: mimeType || 'video/webm' }) : null);
+      try {
+        rec.start();
+        setTimeout(() => { try { if (rec.state !== 'inactive') rec.stop(); } catch (_) { resolve(null); } }, ms);
+      } catch (_) { resolve(null); }
+    });
+  }
+
+  async function uploadMobileMotionEvent(score) {
+    const m = state.mobile.motion;
+    if (m.uploading || state.mobile.status !== 'live') return;
+    const video = els.mobileLive;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    m.uploading = true;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      const imageBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+      if (!imageBlob) return;
+
+      const policy = m.settings || readMobileMotionPolicy();
+      const clipBlob = policy.recordClip ? await recordMotionClip(Number(policy.clipMs || 5000)) : null;
+      const fd = new FormData();
+      fd.append('image', imageBlob, `motion_mobile_${Date.now()}.jpg`);
+      fd.append('deviceId', 'mobile-cam-01');
+      fd.append('source', 'mobile');
+      fd.append('category', 'MOTION');
+      fd.append('type', 'WARN');
+      fd.append('message', `Motion detected by dashboard receiver (score ${Math.round(score * 100)}%)`);
+      fd.append('motionScore', String(Math.round(score * 100)));
+      fd.append('metadata', JSON.stringify({ detection: 'dashboard-canvas-frame-diff', motionScore: score, zone: policy.zone || null }));
+      if (clipBlob) fd.append('clip', clipBlob, `clip_mobile_${Date.now()}.webm`);
+
+      const result = await api('/api/cameras/mobile-cam-01/motion', { method: 'POST', body: fd });
+      if (els.mobileMotionStatus) {
+        els.mobileMotionStatus.textContent = `Motion saved · score ${Math.round(score * 100)}% · ${result?.event?._id ? String(result.event._id).slice(-8) : 'recorded'}`;
+      }
+      loadEvents();
+    } catch (err) {
+      console.warn('[mobile motion] upload failed', err);
+      if (els.mobileMotionStatus) els.mobileMotionStatus.textContent = `Motion upload failed: ${err.message || 'unknown error'}`;
+    } finally {
+      m.uploading = false;
+    }
+  }
+
+  function checkMobileMotionFrame() {
+    const m = state.mobile.motion;
+    if (!m.enabled || state.mobile.status !== 'live') return;
+    const video = els.mobileLive;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    const policy = m.settings || readMobileMotionPolicy();
+
+    const canvas = motionSampleCanvas();
+    const ctx = m.ctx;
+    if (!ctx) return;
+    const zone = policy.zone || {};
+    const sx = Math.floor((zone.x || 0) * video.videoWidth);
+    const sy = Math.floor((zone.y || 0) * video.videoHeight);
+    const sw = Math.max(1, Math.floor((zone.w || 1) * video.videoWidth) - sx);
+    const sh = Math.max(1, Math.floor((zone.h || 1) * video.videoHeight) - sy);
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, m.sampleW, m.sampleH);
+    const pixels = ctx.getImageData(0, 0, m.sampleW, m.sampleH).data;
+    const current = new Uint8Array(m.sampleW * m.sampleH);
+    for (let i = 0, j = 0; i < pixels.length; i += 4, j++) current[j] = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+
+    if (!m.prev) { m.prev = current; return; }
+    let changed = 0;
+    const pixelThreshold = Math.max(6, 110 - Number(policy.sensitivity || 45));
+    for (let i = 0; i < current.length; i++) {
+      if (Math.abs(current[i] - m.prev[i]) > pixelThreshold) changed++;
+    }
+    m.prev = current;
+    const ratio = changed / current.length;
+    const minRatio = Number(policy.minChangedRatio || 0.015);
+    const now = Date.now();
+    if (ratio >= minRatio && now - m.lastAt >= Number(policy.cooldownMs || 3000)) {
+      m.lastAt = now;
+      uploadMobileMotionEvent(ratio);
+    }
+  }
+
+  function syncMobileMotionDetection() {
+    const m = state.mobile.motion;
+    if (m.timer) { clearInterval(m.timer); m.timer = null; }
+    m.prev = null;
+    if (m.enabled && state.mobile.status === 'live') {
+      m.lastAt = Date.now() - Number(m.settings?.cooldownMs || 3000);
+      m.timer = setInterval(checkMobileMotionFrame, 300);
+      if (els.mobileMotionStatus) els.mobileMotionStatus.textContent = 'Motion detection active on received stream.';
+    } else if (els.mobileMotionStatus) {
+      els.mobileMotionStatus.textContent = m.enabled ? 'Waiting for mobile stream…' : 'Motion detection disabled.';
+    }
+  }
+
   // -------------------- Bindings --------------------
   function bindEvents() {
     // User menu / auth
@@ -1501,6 +1831,12 @@
       els.mobileSettingsPanel.style.display = show ? 'block' : 'none';
     });
     els.mobileApplySettingsBtn?.addEventListener('click', applyMobileSettings);
+    els.saveMobileMotionSettingsBtn?.addEventListener('click', saveMobileMotionPolicy);
+    els.saveSystemSettingsBtn?.addEventListener('click', saveSystemPolicy);
+    els.applyEsp32ResolutionBtn?.addEventListener('click', applyEsp32Resolution);
+    els.saveRetentionSettingsBtn?.addEventListener('click', saveRetentionPolicy);
+    els.runRetentionDryBtn?.addEventListener('click', () => runRetentionNow(true));
+    els.runRetentionLiveBtn?.addEventListener('click', () => runRetentionNow(false));
     syncMobileSettingsUi();
     setMobileStatus('idle', 'Idle');
 

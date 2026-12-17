@@ -35,6 +35,8 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
+#include <esp_http_server.h> // not used directly, but ensures esp_camera types
 
 // ===========================
 // Wi-Fi / Backend Config
@@ -104,11 +106,22 @@ const uint32_t MOTION_CHECK_INTERVAL_MS = 3000;
 const int MOTION_THRESHOLD = 18;         // lower = more sensitive
 const uint32_t MOTION_COOLDOWN_MS = 20000; // min time between motion snapshot uploads
 
+// Feature 2: server decides whether relay should be triggered for motion.
+// When true, firmware posts motion event and only actuates local relay if server responds triggerRelay=true.
+// (In NodeMCU relay topology, server triggers NodeMCU directly; this flag still prevents any local self-trigger.)
+#define RELAY_SERVER_DECIDES 1
+
+// Feature 1: NVS keys for persisted camera settings
+static const char* NVS_NS = "aegis-cam";
+static const char* NVS_KEY_FS = "frameSize";
+static const char* NVS_KEY_Q = "jpegQ";
+
 // ===========================
 // Globals
 // ===========================
 WebServer server(80);
 WiFiServer streamServer(STREAM_PORT);
+Preferences prefs;
 
 bool relayStateOn = false;
 bool flashStateOn = false;
@@ -120,18 +133,24 @@ unsigned long lastFrameUploadMs = 0;
 unsigned long lastWifiAttemptMs = 0;
 unsigned long lastMotionCheckMs = 0;
 unsigned long lastMotionAlertMs = 0;
+unsigned long lastConfigSyncMs = 0;
 
 // For simple frame-diff motion detection
 static uint8_t *prevFrame = nullptr;
 static size_t prevFrameLen = 0;
 
+String currentResolution = "VGA";
+int currentJpegQuality = 12;
+
 // ===========================
 // Forward declarations
 // ===========================
 bool postJson(const String& url, const String& payload, int &httpCodeOut, bool quiet);
+void syncCameraConfigFromBackend();
 void sendCommandAck(const String& commandId, bool ok, const String& errMsg, const String& resultJson);
 void uploadFrameToBackend(bool motionTriggered);
 String base64EncodeJpeg(const uint8_t* buf, size_t len);
+bool applyCameraSettings(const String& resolution, int jpegQuality, bool persist);
 
 // ===========================
 // Helpers
@@ -185,6 +204,67 @@ String deviceIp() {
 // ===========================
 // Camera
 // ===========================
+framesize_t resolutionToFrameSize(const String& resolution, framesize_t fallback) {
+  String r = resolution; r.toUpperCase();
+  if (r == "QQVGA") return FRAMESIZE_QQVGA;
+  if (r == "HQVGA") return FRAMESIZE_HQVGA;
+  if (r == "QVGA")  return FRAMESIZE_QVGA;
+  if (r == "CIF")   return FRAMESIZE_CIF;
+  if (r == "VGA")   return FRAMESIZE_VGA;
+  if (r == "SVGA")  return FRAMESIZE_SVGA;
+  if (r == "XGA")   return FRAMESIZE_XGA;
+  if (r == "SXGA")  return FRAMESIZE_SXGA;
+  if (r == "UXGA")  return FRAMESIZE_UXGA;
+  return fallback;
+}
+
+String frameSizeToResolution(framesize_t fs) {
+  switch (fs) {
+    case FRAMESIZE_QQVGA: return "QQVGA";
+    case FRAMESIZE_HQVGA: return "HQVGA";
+    case FRAMESIZE_QVGA:  return "QVGA";
+    case FRAMESIZE_CIF:   return "CIF";
+    case FRAMESIZE_VGA:   return "VGA";
+    case FRAMESIZE_SVGA:  return "SVGA";
+    case FRAMESIZE_XGA:   return "XGA";
+    case FRAMESIZE_SXGA:  return "SXGA";
+    case FRAMESIZE_UXGA:  return "UXGA";
+    default: return "VGA";
+  }
+}
+
+void loadPersistedCameraSettings(framesize_t &fs, int &q) {
+  prefs.begin(NVS_NS, true);
+  int savedFs = prefs.getInt(NVS_KEY_FS, (int)fs);
+  int savedQ = prefs.getInt(NVS_KEY_Q, q);
+  prefs.end();
+  if (savedFs >= (int)FRAMESIZE_QQVGA && savedFs <= (int)FRAMESIZE_UXGA) fs = (framesize_t)savedFs;
+  if (savedQ >= 4 && savedQ <= 63) q = savedQ;
+}
+
+void persistCameraSettings(framesize_t fs, int q) {
+  prefs.begin(NVS_NS, false);
+  prefs.putInt(NVS_KEY_FS, (int)fs);
+  prefs.putInt(NVS_KEY_Q, q);
+  prefs.end();
+}
+
+bool applyCameraSettings(const String& resolution, int jpegQuality, bool persist) {
+  sensor_t *s = esp_camera_sensor_get();
+  if (!s) return false;
+  framesize_t fs = resolutionToFrameSize(resolution, s->status.framesize);
+  int q = jpegQuality;
+  if (q < 4) q = 4;
+  if (q > 63) q = 63;
+  if (s->set_framesize(s, fs) != 0) return false;
+  if (s->set_quality(s, q) != 0) return false;
+  currentResolution = frameSizeToResolution(fs);
+  currentJpegQuality = q;
+  if (persist) persistCameraSettings(fs, q);
+  Serial.printf("[CAM] Applied %s q=%d%s\n", currentResolution.c_str(), currentJpegQuality, persist ? " (saved)" : "");
+  return true;
+}
+
 bool initCamera() {
   camera_config_t config;
   config.ledc_channel = LEDC_CHANNEL_0;
@@ -210,9 +290,7 @@ bool initCamera() {
 
   // Frame size / quality tradeoff for stability
   if (psramFound()) {
-    // QVGA is more reliable for cloud frame uploads over HTTPS (smaller payload).
-    // Change to FRAMESIZE_VGA if your network is stable and you want higher resolution.
-    config.frame_size = FRAMESIZE_QVGA;  // 320x240
+    config.frame_size = FRAMESIZE_QVGA;  // safe default for cloud uploads
     config.jpeg_quality = 12;
     config.fb_count = 2;
     config.fb_location = CAMERA_FB_IN_PSRAM;
@@ -224,6 +302,10 @@ bool initCamera() {
     config.fb_location = CAMERA_FB_IN_DRAM;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   }
+
+  loadPersistedCameraSettings(config.frame_size, config.jpeg_quality);
+  currentResolution = frameSizeToResolution(config.frame_size);
+  currentJpegQuality = config.jpeg_quality;
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
@@ -247,9 +329,11 @@ bool initCamera() {
     s->set_lenc(s, 1);
     s->set_hmirror(s, 0);
     s->set_vflip(s, 0);
+    s->set_framesize(s, config.frame_size);
+    s->set_quality(s, config.jpeg_quality);
   }
 
-  Serial.println("[CAM] Camera initialized");
+  Serial.printf("[CAM] Camera initialized (%s q=%d)\n", currentResolution.c_str(), currentJpegQuality);
   return true;
 }
 
@@ -274,7 +358,7 @@ void handleRoot() {
 }
 
 void handleStatus() {
-  StaticJsonDocument<384> doc;
+  StaticJsonDocument<512> doc;
   doc["ok"] = true;
   doc["deviceId"] = DEVICE_ID;
   doc["ip"] = deviceIp();
@@ -285,6 +369,8 @@ void handleStatus() {
   doc["rssi"] = WiFi.RSSI();
   doc["uptimeSec"] = (uint32_t)(millis() / 1000);
   doc["streamPort"] = STREAM_PORT;
+  doc["resolution"] = currentResolution;
+  doc["jpegQuality"] = currentJpegQuality;
 
   String out;
   serializeJson(doc, out);
@@ -358,6 +444,29 @@ void handleFlash() {
   if (state == "off") { setFlash(false); sendJson(200, "{\"ok\":true,\"flash\":\"OFF\"}"); return; }
 
   sendJson(400, "{\"error\":\"invalid state (use on|off)\"}");
+}
+
+void handleSetResolution() {
+  if (!checkApiKey()) { sendJson(401, "{\"error\":\"unauthorized\"}"); return; }
+
+  String resolution = server.hasArg("resolution") ? server.arg("resolution") : currentResolution;
+  int quality = server.hasArg("quality") ? server.arg("quality").toInt() : currentJpegQuality;
+  bool persist = true;
+  if (server.hasArg("persist")) persist = !(server.arg("persist") == "false" || server.arg("persist") == "0");
+
+  bool ok = applyCameraSettings(resolution, quality, persist);
+  if (!ok) {
+    sendJson(400, "{\"ok\":false,\"error\":\"failed to apply camera settings\"}");
+    return;
+  }
+
+  String out = "{";
+  out += "\"ok\":true,";
+  out += "\"resolution\":\"" + currentResolution + "\",";
+  out += "\"jpegQuality\":" + String(currentJpegQuality) + ",";
+  out += "\"persisted\":" + String(persist ? "true" : "false");
+  out += "}";
+  sendJson(200, out);
 }
 
 void handleNotFound() {
@@ -445,6 +554,45 @@ bool postJson(const String& url, const String& payload, int &httpCodeOut, bool q
     Serial.println(resp.substring(0, 160));
   }
   return (code > 0 && code < 300);
+}
+
+void syncCameraConfigFromBackend() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  HTTPClient http;
+  WiFiClientSecure secureClient;
+  WiFiClient plainClient;
+  String url = String(BACKEND_BASE_URL) + "/api/esp32/config?deviceId=" + String(DEVICE_ID);
+  if (url.startsWith("https://")) {
+    secureClient.setInsecure();
+    secureClient.setTimeout(10000);
+    http.begin(secureClient, url);
+  } else {
+    http.begin(plainClient, url);
+  }
+  http.addHeader("X-API-Key", API_KEY);
+  http.setTimeout(10000);
+
+  int code = http.GET();
+  if (code == 200) {
+    String body = http.getString();
+    StaticJsonDocument<384> doc;
+    DeserializationError err = deserializeJson(doc, body);
+    if (!err) {
+      String resolution = String((const char*)(doc["resolution"] | currentResolution.c_str()));
+      int q = doc["jpegQuality"] | currentJpegQuality;
+      if (resolution != currentResolution || q != currentJpegQuality) {
+        if (applyCameraSettings(resolution, q, true)) {
+          Serial.printf("[CFG] Applied backend settings: %s q=%d
+", currentResolution.c_str(), currentJpegQuality);
+        }
+      }
+    }
+  } else if (code < 0 || code >= 400) {
+    Serial.printf("[CFG] Fetch failed (code=%d)
+", code);
+  }
+  http.end();
 }
 
 void sendHeartbeat() {
@@ -642,6 +790,19 @@ void executeCommand(const String& commandId, const String& type, JsonObject payl
     return;
   }
 
+  if (type == "SET_RESOLUTION") {
+    String resolution = String((const char*)(payload["resolution"] | "VGA"));
+    int quality = (int)(payload["jpegQuality"] | currentJpegQuality);
+    bool ok = applyCameraSettings(resolution, quality, true);
+    if (ok) {
+      String result = String("{\"resolution\":\"") + currentResolution + "\",\"jpegQuality\":" + String(currentJpegQuality) + "}";
+      sendCommandAck(commandId, true, "", result);
+    } else {
+      sendCommandAck(commandId, false, "failed to apply resolution", "");
+    }
+    return;
+  }
+
   sendCommandAck(commandId, false, "unknown command type", "");
 }
 
@@ -813,12 +974,15 @@ void setup() {
   server.on("/capture", HTTP_GET, handleCapture);
   server.on("/relay", HTTP_GET, handleRelay);
   server.on("/flash", HTTP_GET, handleFlash);
+  server.on("/setResolution", HTTP_GET, handleSetResolution);
+  server.on("/setResolution", HTTP_POST, handleSetResolution);
 
   // CORS preflight
   server.on("/status", HTTP_OPTIONS, handleOptions);
   server.on("/capture", HTTP_OPTIONS, handleOptions);
   server.on("/relay", HTTP_OPTIONS, handleOptions);
   server.on("/flash", HTTP_OPTIONS, handleOptions);
+  server.on("/setResolution", HTTP_OPTIONS, handleOptions);
 
   // Register header for API key reads
   const char* headerKeys[] = {"X-API-Key"};
@@ -854,6 +1018,11 @@ void loop() {
   }
 
   unsigned long now = millis();
+
+  if (WiFi.status() == WL_CONNECTED && (lastConfigSyncMs == 0 || now - lastConfigSyncMs >= 60000)) {
+    lastConfigSyncMs = now;
+    syncCameraConfigFromBackend();
+  }
 
   // Heartbeat
   if (WiFi.status() == WL_CONNECTED && (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)) {

@@ -5,6 +5,8 @@ const DeviceState = require('../models/DeviceState');
 const DeviceCommand = require('../models/DeviceCommand');
 const { createEvent } = require('../services/eventService');
 const { evaluateRules } = require('../services/automationService');
+const { normalizeMotionPayload, saveImageFromBase64, createMotionEvent } = require('../services/motionService');
+const { getCameraSettings } = require('../services/settingsService');
 
 const router = express.Router();
 
@@ -104,6 +106,19 @@ router.post('/alert', requireApiKey, async (req, res) => {
   });
 
   res.status(201).json({ ok: true, eventId: event._id, triggeredRules: triggered });
+});
+
+// GET /api/esp32/config?deviceId=esp32-cam-01
+// ESP32 polls on boot to restore persisted server-side settings (resolution/quality).
+router.get('/config', requireApiKey, async (req, res) => {
+  const deviceId = req.query.deviceId || 'esp32-cam-01';
+  const cam = await getCameraSettings(deviceId);
+  res.json({
+    ok: true,
+    deviceId,
+    resolution: cam.resolution || 'VGA',
+    jpegQuality: cam.jpegQuality ?? 12
+  });
 });
 
 module.exports = router;
@@ -287,7 +302,8 @@ router.post('/frame', requireApiKey, express.json({ limit: '6mb' }), async (req,
 });
 
 // POST /api/esp32/motion
-// ESP32 uploads a motion snapshot (saves image + creates event). Use this instead of frequent polling frames if desired.
+// ESP32 uploads a motion snapshot (saves image + creates event). Uses shared motion pipeline (same as mobile).
+// Feature 2: server decides whether relay should trigger; response includes relay decision for firmware.
 router.post('/motion', requireApiKey, express.json({ limit: '6mb' }), async (req, res) => {
   const body = req.body || {};
   const deviceId = body.deviceId || 'esp32-cam-01';
@@ -296,40 +312,51 @@ router.post('/motion', requireApiKey, express.json({ limit: '6mb' }), async (req
   const imageBase64 = body.imageBase64 || body.jpegBase64;
   if (!imageBase64) return res.status(400).json({ error: 'imageBase64 is required' });
 
+  // Refresh latest frame too
   const buffer = Buffer.from(String(imageBase64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
   if (!buffer.length) return res.status(400).json({ error: 'Invalid image data' });
-
-  const filename = `motion_${deviceId}_${Date.now()}.jpg`;
-  const filepath = path.join(__dirname, '..', 'uploads', filename);
-  fs.writeFileSync(filepath, buffer);
-  const snapshotUrl = `/uploads/${filename}`;
-
-  // also refresh latest frame
   const latestPath = path.join(__dirname, '..', 'uploads', `latest_${deviceId}.jpg`);
   const tmpPath = `${latestPath}.tmp`;
+  fs.mkdirSync(path.dirname(latestPath), { recursive: true });
   fs.writeFileSync(tmpPath, buffer);
   fs.renameSync(tmpPath, latestPath);
 
   device.lastFrameAt = new Date();
   device.online = true;
   device.lastHeartbeat = new Date();
+  if (body.rssi !== undefined) device.rssi = Number(body.rssi);
+  if (body.uptimeSec !== undefined) device.uptimeSec = Number(body.uptimeSec);
   await device.save();
   req.app.get('io')?.emit('device:update', device);
 
-  const event = await createEvent(req, {
-    type: body.type || 'WARN',
-    category: body.category || 'MOTION',
-    message: body.message || 'Motion detected by ESP32-CAM',
-    source: 'esp32',
+  const payload = normalizeMotionPayload({
+    ...body,
     deviceId,
-    snapshotUrl,
-    metadata: { filename, size: buffer.length, motion: true, ...(body.metadata || {}) }
+    source: 'esp32',
+    category: body.category || 'MOTION',
+    type: body.type || 'WARN',
+    message: body.message || 'Motion detected by ESP32-CAM',
+    metadata: { ...(body.metadata || {}), rssi: body.rssi, uptimeSec: body.uptimeSec, motion: true }
+  }, { source: 'esp32', deviceId, message: 'Motion detected by ESP32-CAM' });
+
+  const image = await saveImageFromBase64({ snapshotBase64: imageBase64, deviceId, prefix: 'motion' });
+  const result = await createMotionEvent(req, {
+    payload,
+    image,
+    clip: null,
+    triggerRelayOnMotion: true
   });
 
-  const triggered = await evaluateRules(req, event).catch(err => {
-    console.error('[Automation] error:', err.message);
-    return [];
-  });
+  const relayDecision = result.relayResult;
+  const shouldTriggerRelay = !!(relayDecision && relayDecision.ok && relayDecision.triggered);
 
-  res.status(201).json({ ok: true, eventId: event._id, snapshotUrl, triggeredRules: triggered });
+  res.status(201).json({
+    ok: true,
+    eventId: String(result.event._id),
+    snapshotUrl: result.event.snapshotUrl || image?.imageUrl || '',
+    thumbnailUrl: result.event.thumbnailUrl || image?.thumbnailUrl || '',
+    triggeredRules: result.triggered,
+    relay: relayDecision,
+    triggerRelay: shouldTriggerRelay // firmware uses this when RELAY_SERVER_DECIDES is enabled
+  });
 });
