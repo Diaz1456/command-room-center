@@ -22,6 +22,7 @@ const { captureSnapshot, getBaseUrl } = require('./services/esp32Service');
 const { requireAuth, requireAuthPage, requireCsrf, issueCsrfCookie, COOKIE_NAME } = require('./middleware/auth');
 const { router: authRouter, ensureAdminUser } = require('./routes/auth');
 const cameraRouter = require('./routes/camera');
+const mobileCameraRouter = require('./routes/mobileCamera');
 const cameraMediaRouter = require('./routes/cameraMedia');
 const camerasRouter = require('./routes/cameras');
 const settingsRouter = require('./routes/settings');
@@ -442,6 +443,7 @@ app.use('/api/events', requireAuth, requireCsrf, eventsRouter);
 app.use('/api/esp32', esp32Router); // ESP32 uses API key; also allow operator use
 app.use('/api/automations', requireAuth, requireCsrf, automationsRouter);
 app.use('/api/camera', cameraRouter); // /session protected inside; /verify is public but token-gated
+app.use('/api/mobile-camera', mobileCameraRouter); // long-lived deviceToken/API_KEY auth handled per-route
 app.use('/api/camera-media', requireAuth, cameraMediaRouter); // snapshot/clip uploads from dashboard
 app.use('/api/cameras', camerasRouter); // auth handled per-route (ESP32-safe where needed)
 app.use('/api/settings', settingsRouter);
@@ -508,9 +510,16 @@ io.on('connection', (socket) => {
 
 // Background job: mark devices offline if heartbeat stale
 async function markStaleDevicesOffline() {
-  const thresholdMs = 60000; // allow for Render/HTTPS frame upload delays
-  const cutoff = new Date(Date.now() - thresholdMs);
-  const stale = await DeviceState.find({ online: true, lastHeartbeat: { $lt: cutoff } });
+  const now = Date.now();
+  const esp32Cutoff = new Date(now - 60000); // allow for Render/HTTPS frame upload delays
+  const mobileCutoff = new Date(now - 25000); // mobile heartbeat every 10s; stale after 25s
+  const stale = await DeviceState.find({
+    online: true,
+    $or: [
+      { kind: 'mobile', lastHeartbeat: { $lt: mobileCutoff } },
+      { kind: { $ne: 'mobile' }, lastHeartbeat: { $lt: esp32Cutoff } }
+    ]
+  });
   for (const device of stale) {
     device.online = false;
     await device.save();

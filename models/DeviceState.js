@@ -13,7 +13,25 @@ const RelaySchema = new mongoose.Schema(
 const DeviceStateSchema = new mongoose.Schema(
   {
     deviceId: { type: String, unique: true, default: 'esp32-cam-01' },
+    kind: { type: String, enum: ['esp32', 'mobile'], default: 'esp32', index: true },
     name: { type: String, default: 'AEGIS-CAM-01' },
+    deviceToken: { type: String, default: null, select: false },
+    capabilities: {
+      motion: { type: Boolean, default: false },
+      facing: { type: [String], default: [] },
+      resolution: { type: [String], default: [] }
+    },
+    mobileSettings: {
+      facingMode: { type: String, enum: ['user', 'environment'], default: 'environment' },
+      resolution: { type: String, default: '1280x720' },
+      frameRate: { type: Number, default: 30 },
+      motionEnabled: { type: Boolean, default: true },
+      sensitivity: { type: Number, default: 50 },
+      pixelDiffThreshold: { type: Number, default: 28 },
+      minBlobArea: { type: Number, default: 18 },
+      cooldownSec: { type: Number, default: 5 },
+      roi: { type: mongoose.Schema.Types.Mixed, default: null }
+    },
     ip: { type: String, default: '' },
     streamUrl: { type: String, default: '' },
     captureUrl: { type: String, default: '' },
@@ -31,6 +49,9 @@ const DeviceStateSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+DeviceStateSchema.index({ kind: 1, lastHeartbeat: -1 });
+DeviceStateSchema.index({ timestamp: -1 });
 
 DeviceStateSchema.methods.isStale = function (thresholdMs = 30000) {
   if (!this.lastHeartbeat) return true;

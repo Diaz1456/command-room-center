@@ -225,6 +225,22 @@ You can manage rules via:
 - Add authentication/authorization for operator actions (not included in this demo build).
 - Treat ESP32 endpoints as LAN-only unless properly secured.
 
+## 10) Mobile Camera (Phone Node)
+
+A phone can act as a persistent mobile camera device alongside the ESP32-CAM:
+- First pairing generates a stable `deviceId` + long-lived `deviceToken` (stored in `localStorage` and IndexedDB); the backend stores only a hashed token in `DeviceState`.
+- `POST /api/mobile-camera/register`, `POST /api/mobile-camera/heartbeat` (every 10s), `POST /api/mobile-camera/alert` (JSON base64 or multipart snapshot, max ~1MB), `GET /api/mobile-camera/:deviceId`, `PATCH /api/mobile-camera/:deviceId/settings`, `POST /api/mobile-camera/:deviceId/disconnect`.
+- Motion detection runs on the phone at 160×120 grayscale with connected-component filtering; alerts create `SecurityEvent` records, save snapshots under `uploads/snapshots/`, emit Socket.IO updates, and evaluate `AutomationRule`s through the same pipeline as ESP32.
+- Reloading the page restores the same device identity; tap **Reconnect [Device Name]** to resume without re-scanning a QR. QR deep links embed `deviceId` when re-pairing from the dashboard.
+
+### Known browser limits
+
+- **Tab close / site navigation:** browsers terminate `getUserMedia` immediately; no web API can keep the camera running after the tab or PWA window is closed. The UI shows `Stream paused — tap to resume`, preserves `deviceId`/`deviceToken`, and the server marks the device offline after 25s without heartbeat.
+- **Background tab / locked screen:** mobile browsers may suspend video tracks, timers, and Wake Lock. Tracks are stopped explicitly when hidden to avoid `NotReadableError` on return, then auto-resumed on `visibilitychange` / `pageshow` (bfcache).
+- **Wake Lock:** `navigator.wakeLock.request('screen')` is advisory and can be denied or revoked by the OS/battery saver; it is re-acquired whenever the page becomes visible.
+- **Notifications:** browser notification permission requires a prior user gesture; a resume notification is shown only if permission was already granted.
+- **Permission revocation / HTTPS:** camera APIs require HTTPS (or localhost) and can be revoked at any time from browser settings; the UI switches to an explicit `CAMERA ERROR` state with a Retry action.
+
 ## License
 
 MIT (or adapt as needed for your project).

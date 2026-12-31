@@ -1,77 +1,75 @@
 (() => {
   'use strict';
 
+  const store = window.AegisCameraStore;
   const qs = new URLSearchParams(window.location.search);
   const token = qs.get('token') || '';
   const targetPeerId = qs.get('peer') || '';
+  const deepLinkDeviceId = qs.get('device') || '';
 
   const els = {
     statusDot: document.getElementById('cameraStatusDot'),
     statusText: document.getElementById('cameraStatusText'),
-    statusPill: document.getElementById('cameraStatusPill'),
     sub: document.getElementById('cameraSub'),
     overlay: document.getElementById('cameraOverlay'),
     overlayMsg: document.getElementById('cameraOverlayMsg'),
     preview: document.getElementById('localPreview'),
+    videoWrap: document.getElementById('cameraVideoWrap'),
+    hud: document.getElementById('cameraHud'),
+    hudLatency: document.getElementById('hudLatency'),
+    hudOnline: document.getElementById('hudOnline'),
+    hudMotionBox: document.getElementById('hudMotionBox'),
+    mobileDeviceId: document.getElementById('mobileDeviceId'),
     targetPeer: document.getElementById('targetPeer'),
     actualRes: document.getElementById('actualRes'),
     actualFps: document.getElementById('actualFps'),
     actualCamera: document.getElementById('actualCamera'),
+    motionCount: document.getElementById('motionCount'),
     facing: document.getElementById('cameraFacing'),
     device: document.getElementById('cameraDevice'),
     resolution: document.getElementById('cameraResolution'),
     fps: document.getElementById('cameraFps'),
     applyBtn: document.getElementById('applyCameraBtn'),
     switchBtn: document.getElementById('switchFacingBtn'),
+    snapshotBtn: document.getElementById('snapshotBtn'),
+    motionToggleBtn: document.getElementById('motionToggleBtn'),
+    motionDrawer: document.getElementById('motionDrawer'),
+    motionEnabled: document.getElementById('motionEnabled'),
+    motionSensitivity: document.getElementById('motionSensitivity'),
+    motionMinBlob: document.getElementById('motionMinBlob'),
+    motionCooldown: document.getElementById('motionCooldown'),
+    motionThreshold: document.getElementById('motionThreshold'),
+    motionRoiEnabled: document.getElementById('motionRoiEnabled'),
+    sensitivityVal: document.getElementById('sensitivityVal'),
+    minBlobVal: document.getElementById('minBlobVal'),
+    cooldownVal: document.getElementById('cooldownVal'),
+    thresholdVal: document.getElementById('thresholdVal'),
+    saveMotionBtn: document.getElementById('saveMotionBtn'),
+    reconnectBanner: document.getElementById('reconnectBanner'),
+    reconnectBannerTitle: document.getElementById('reconnectBannerTitle'),
+    reconnectBannerText: document.getElementById('reconnectBannerText'),
+    reconnectCountdown: document.getElementById('reconnectCountdown'),
+    reconnectNowBtn: document.getElementById('reconnectNowBtn'),
+    forgetDeviceBtn: document.getElementById('forgetDeviceBtn'),
     err: document.getElementById('cameraError'),
     hint: document.getElementById('cameraHint'),
     liveBadge: document.getElementById('camLiveBadge')
   };
 
-  const STORAGE_KEY = 'aegis.mobileCamera.settings';
-  const PRESETS = {
-    '640x480': { width: 640, height: 480 },
-    '1280x720': { width: 1280, height: 720 },
-    '1920x1080': { width: 1920, height: 1080 },
-    'auto': null
-  };
-  const FALLBACK_ORDER = ['1920x1080', '1280x720', '640x480', 'auto'];
-
+  const PRESETS = store.PRESETS;
   let peer = null;
-  let mediaConn = null; // outgoing media call
-  let dataConn = null;  // data channel (incoming from receiver or outgoing)
-  let localStream = null;
-  let currentSettings = loadSettings();
-  let applying = false;
+  let mediaConn = null;
+  let dataConn = null;
   let verified = false;
-
-  function loadSettings() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const p = JSON.parse(raw);
-        return {
-          facingMode: p.facingMode === 'user' ? 'user' : 'environment',
-          resolution: PRESETS[p.resolution] ? p.resolution : '1280x720',
-          frameRate: [15, 24, 30].includes(Number(p.frameRate)) ? Number(p.frameRate) : 30,
-          deviceId: typeof p.deviceId === 'string' ? p.deviceId : ''
-        };
-      }
-    } catch (_) {}
-    return { facingMode: 'environment', resolution: '1280x720', frameRate: 30, deviceId: '' };
-  }
-
-  function saveSettings() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(currentSettings)); } catch (_) {}
-  }
+  let peerConfig = null;
+  let applying = false;
 
   function setStatus(kind, text, sub) {
     els.statusText.textContent = text;
     if (sub) els.sub.textContent = sub;
     els.statusDot.className = 'dot ' + (
       kind === 'live' ? 'dot-online' :
-      kind === 'warn' ? 'dot-amber' :
-      kind === 'error' ? 'dot-offline' : 'dot-offline'
+      kind === 'warn' ? 'dot-amber' : 'dot-offline'
     );
     els.liveBadge.textContent = kind === 'live' ? 'LIVE' : (kind === 'warn' ? 'CONNECTING' : 'IDLE');
     els.liveBadge.className = 'badge ' + (kind === 'live' ? 'badge-ok' : kind === 'warn' ? 'badge-warn' : 'badge-muted');
@@ -86,81 +84,52 @@
     els.overlayMsg.textContent = msg;
     els.overlay.style.display = 'flex';
   }
-  function hideOverlay() { els.overlay.style.display = 'none'; }
 
-  function setUiFromSettings() {
-    els.facing.value = currentSettings.facingMode;
-    els.resolution.value = currentSettings.resolution;
-    els.fps.value = String(currentSettings.frameRate);
-    if (currentSettings.deviceId) els.device.value = currentSettings.deviceId;
+  function hideOverlay() {
+    els.overlay.style.display = 'none';
+  }
+
+  function setUiFromSettings(settings) {
+    els.facing.value = settings.facingMode;
+    els.resolution.value = PRESETS[settings.resolution] ? settings.resolution : '1280x720';
+    els.fps.value = String(settings.frameRate || 30);
+    els.motionEnabled.checked = settings.motionEnabled !== false;
+    els.motionSensitivity.value = String(settings.sensitivity || 50);
+    els.motionMinBlob.value = String(settings.minBlobArea || 18);
+    els.motionCooldown.value = String(settings.cooldownSec || 5);
+    els.motionThreshold.value = String(settings.pixelDiffThreshold || 28);
+    els.motionRoiEnabled.checked = Boolean(settings.roi);
+    updateMotionLabels();
+  }
+
+  function updateMotionLabels() {
+    els.sensitivityVal.textContent = els.motionSensitivity.value;
+    els.minBlobVal.textContent = els.motionMinBlob.value;
+    els.cooldownVal.textContent = els.motionCooldown.value;
+    els.thresholdVal.textContent = els.motionThreshold.value;
   }
 
   function readUiToSettings() {
-    currentSettings.facingMode = els.facing.value === 'user' ? 'user' : 'environment';
-    currentSettings.resolution = PRESETS[els.resolution.value] ? els.resolution.value : '1280x720';
-    currentSettings.frameRate = [15, 24, 30].includes(Number(els.fps.value)) ? Number(els.fps.value) : 30;
-    currentSettings.deviceId = els.device.value || '';
-    saveSettings();
-  }
-
-  function getConstraints(settings) {
-    const preset = PRESETS[settings.resolution];
-    const video = {};
-    if (preset) {
-      video.width = { ideal: preset.width };
-      video.height = { ideal: preset.height };
-    }
-    if (settings.frameRate) video.frameRate = { ideal: Number(settings.frameRate) };
-    if (settings.deviceId) {
-      video.deviceId = { exact: settings.deviceId };
-    } else {
-      video.facingMode = { ideal: settings.facingMode };
-    }
-    return { video, audio: false };
-  }
-
-  function stopLocalStream() {
-    if (localStream) {
-      localStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
-      localStream = null;
-    }
-  }
-
-  async function enumerateCameras() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const cams = devices.filter(d => d.kind === 'videoinput');
-      const prev = els.device.value;
-      // Keep first option (auto)
-      els.device.innerHTML = '<option value="">Auto (by facing mode)</option>';
-      cams.forEach((cam, i) => {
-        const opt = document.createElement('option');
-        opt.value = cam.deviceId;
-        opt.textContent = cam.label || `Camera ${i + 1}`;
-        els.device.appendChild(opt);
-      });
-      if (prev && cams.some(c => c.deviceId === prev)) {
-        els.device.value = prev;
-        currentSettings.deviceId = prev;
-      } else if (currentSettings.deviceId && cams.some(c => c.deviceId === currentSettings.deviceId)) {
-        els.device.value = currentSettings.deviceId;
-      }
-    } catch (_) {
-      // ignore
-    }
+    return {
+      facingMode: els.facing.value === 'user' ? 'user' : 'environment',
+      resolution: PRESETS[els.resolution.value] ? els.resolution.value : '1280x720',
+      frameRate: [15, 24, 30].includes(Number(els.fps.value)) ? Number(els.fps.value) : 30,
+      deviceId: els.device.value || ''
+    };
   }
 
   function getActualSettings() {
-    if (!localStream) return null;
-    const track = localStream.getVideoTracks()[0];
+    const stream = store.getState().stream;
+    if (!stream) return null;
+    const track = stream.getVideoTracks()[0];
     if (!track) return null;
     const s = track.getSettings ? track.getSettings() : {};
+    const settings = store.getState().settings;
     return {
       width: s.width || 0,
       height: s.height || 0,
       frameRate: s.frameRate ? Math.round(s.frameRate) : 0,
-      facingMode: s.facingMode || currentSettings.facingMode || '',
+      facingMode: s.facingMode || settings.facingMode || '',
       deviceId: s.deviceId || ''
     };
   }
@@ -175,208 +144,118 @@
     }
     els.actualRes.textContent = (s.width && s.height) ? `${s.width}×${s.height}` : '—';
     els.actualFps.textContent = s.frameRate ? `${s.frameRate} fps` : '—';
-    els.actualCamera.textContent = s.facingMode || (currentSettings.deviceId ? 'device' : '—');
-    sendData({ type: 'status', status: 'live', actual: s, settings: { ...currentSettings } });
+    els.actualCamera.textContent = s.facingMode || (store.getState().settings.deviceId ? 'device' : '—');
+    sendData({ type: 'status', status: 'live', actual: s, settings: { ...store.getState().settings } });
   }
 
-  function sendData(payload) {
+  async function enumerateCameras() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
     try {
-      if (dataConn && dataConn.open) dataConn.send(payload);
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d => d.kind === 'videoinput');
+      const prev = els.device.value;
+      els.device.innerHTML = '<option value="">Auto (by facing mode)</option>';
+      cams.forEach((cam, i) => {
+        const opt = document.createElement('option');
+        opt.value = cam.deviceId;
+        opt.textContent = cam.label || `Camera ${i + 1}`;
+        els.device.appendChild(opt);
+      });
+      if (prev && cams.some(c => c.deviceId === prev)) els.device.value = prev;
     } catch (_) {}
   }
 
-  async function getStreamWithFallback(settings) {
-    const attempts = [];
-    const requested = settings.resolution;
-    // Try requested first, then lower presets
-    const order = [requested, ...FALLBACK_ORDER.filter(x => x !== requested)];
-    let lastErr = null;
-
-    for (const resKey of order) {
-      const attemptSettings = { ...settings, resolution: resKey };
-      const constraints = getConstraints(attemptSettings);
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        return { stream, usedResolution: resKey, constraints };
-      } catch (err) {
-        lastErr = err;
-        // If deviceId exact failed, retry without deviceId using facingMode
-        if (attemptSettings.deviceId && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
-          try {
-            const fallback = { ...attemptSettings, deviceId: '' };
-            const stream = await navigator.mediaDevices.getUserMedia(getConstraints(fallback));
-            // keep deviceId cleared
-            currentSettings.deviceId = '';
-            els.device.value = '';
-            return { stream, usedResolution: resKey, constraints: getConstraints(fallback) };
-          } catch (e2) { lastErr = e2; }
-        }
-        // continue to lower resolution
-      }
-    }
-    throw lastErr || new Error('Could not start camera');
-  }
-
-  async function applyCameraSettings(fromRemote) {
-    if (applying) return;
-    applying = true;
-    els.applyBtn.disabled = true;
-    showError('');
-    setStatus('warn', 'STARTING CAMERA', fromRemote ? 'Applying settings requested by dashboard…' : 'Requesting camera access…');
-    showOverlay('Starting camera…');
-
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw Object.assign(new Error('Camera API not available. Use HTTPS and a supported browser.'), { name: 'NotSupportedError' });
-      }
-      if (!window.isSecureContext) {
-        throw Object.assign(new Error('Camera requires HTTPS (secure context).'), { name: 'SecurityError' });
-      }
-
-      const oldStream = localStream;
-      const { stream, usedResolution } = await getStreamWithFallback(currentSettings);
-      localStream = stream;
-      els.preview.srcObject = stream;
-
-      // If we fell back, reflect actual resolution choice
-      if (usedResolution !== currentSettings.resolution) {
-        showError(`Requested resolution unavailable; fell back to ${usedResolution}.`);
-        // don't permanently overwrite user's preference unless auto; keep selection but inform
-      }
-
-      // Replace tracks on active call if possible
-      if (mediaConn && mediaConn.peerConnection) {
-        const senders = mediaConn.peerConnection.getSenders ? mediaConn.peerConnection.getSenders() : [];
-        const newVideoTrack = stream.getVideoTracks()[0];
-        const videoSender = senders.find(s => s.track && s.track.kind === 'video') || senders.find(s => s.track == null || (s.track && s.track.kind === 'video'));
-        if (videoSender && newVideoTrack && videoSender.replaceTrack) {
-          await videoSender.replaceTrack(newVideoTrack);
-        } else if (verified && peer && targetPeerId) {
-          // Fallback: re-call
-          try { mediaConn.close(); } catch (_) {}
-          mediaConn = peer.call(targetPeerId, stream, { metadata: { role: 'mobile-camera' } });
-          wireMediaCall(mediaConn);
-        }
-      } else if (verified && peer && targetPeerId) {
-        // First call
-        mediaConn = peer.call(targetPeerId, stream, { metadata: { role: 'mobile-camera' } });
-        wireMediaCall(mediaConn);
-      }
-
-      // Stop old tracks after replacement/call
-      if (oldStream) {
-        oldStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
-      }
-
-      await enumerateCameras();
-      // Update deviceId from actual track if auto
-      const actual = getActualSettings();
-      if (actual && actual.deviceId && !currentSettings.deviceId) {
-        // keep auto selection in UI, but remember actual for display only
-      }
-
-      hideOverlay();
-      setStatus('live', 'LIVE', 'Camera is streaming to the dashboard.');
-      updateActualUi();
-      saveSettings();
-      sendData({ type: 'settings-applied', ok: true, actual: getActualSettings(), settings: { ...currentSettings } });
-    } catch (err) {
-      console.error('[camera] getUserMedia error', err);
-      const msg = humanCameraError(err);
-      showError(msg);
-      showOverlay(msg);
-      setStatus('error', 'CAMERA ERROR', 'Could not start camera.');
-      sendData({ type: 'settings-applied', ok: false, error: msg });
-    } finally {
-      applying = false;
-      els.applyBtn.disabled = false;
+  function sendData(payload) {
+    if (dataConn && dataConn.open) {
+      try { dataConn.send(payload); } catch (_) {}
     }
   }
 
-  function humanCameraError(err) {
-    const name = err && err.name;
-    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-      return 'Camera permission denied. Allow camera access in browser settings and retry.';
-    }
-    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-      return 'No camera found on this device.';
-    }
-    if (name === 'NotReadableError' || name === 'TrackStartError') {
-      return 'Camera is in use by another app or could not be started.';
-    }
-    if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
-      return 'Requested camera settings are not supported on this device.';
-    }
-    if (name === 'SecurityError') {
-      return 'Camera requires HTTPS. Open this page over a secure connection.';
-    }
-    if (name === 'NotSupportedError') {
-      return 'Camera API not supported in this browser.';
-    }
-    return (err && err.message) ? err.message : 'Camera error.';
+  function placePeerCall(stream) {
+    if (!verified || !peer || !targetPeerId || !stream) return;
+    try { if (mediaConn) mediaConn.close(); } catch (_) {}
+    mediaConn = null;
+    mediaConn = peer.call(targetPeerId, stream, { metadata: { role: 'mobile-camera' } });
+    wireMediaCall(mediaConn);
   }
 
   function wireMediaCall(call) {
     if (!call) return;
     call.on('close', () => {
-      setStatus('warn', 'DISCONNECTED', 'Dashboard disconnected. Waiting for reconnect.');
+      setStatus('warn', 'RECONNECTING', 'Dashboard call closed. Waiting for reconnect…');
       sendData({ type: 'status', status: 'disconnected' });
     });
-    call.on('error', (err) => {
-      console.error('[camera] media call error', err);
-      setStatus('warn', 'RECONNECTING', 'Media connection issue.');
+    call.on('error', () => {
+      setStatus('warn', 'RECONNECTING', 'Media connection issue…');
     });
   }
 
+  // Single shared PeerJS connection; handlers bound once to prevent duplicates on restart.
   function wireDataConnection(conn) {
+    if (!conn || dataConn === conn) return;
+    if (dataConn) { try { dataConn.close(); } catch (_) {} }
     dataConn = conn;
-    if (!conn) return;
     conn.on('open', () => {
       els.hint.textContent = 'Connected to dashboard controls.';
-      sendData({ type: 'hello', role: 'sender', settings: { ...currentSettings }, actual: getActualSettings() });
+      sendData({ type: 'hello', role: 'sender', settings: { ...store.getState().settings }, actual: getActualSettings() });
       updateActualUi();
     });
     conn.on('data', async (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'setVideo') {
-        const next = { ...currentSettings };
-        if (msg.facingMode === 'user' || msg.facingMode === 'environment') next.facingMode = msg.facingMode;
+        const patch = {};
+        if (msg.facingMode === 'user' || msg.facingMode === 'environment') patch.facingMode = msg.facingMode;
         if (typeof msg.width === 'number' && typeof msg.height === 'number') {
           const key = `${msg.width}x${msg.height}`;
-          next.resolution = PRESETS[key] ? key : next.resolution;
+          patch.resolution = PRESETS[key] ? key : store.getState().settings.resolution;
         } else if (msg.resolution === 'auto') {
-          next.resolution = 'auto';
+          patch.resolution = 'auto';
         }
-        if ([15,24,30].includes(Number(msg.frameRate))) next.frameRate = Number(msg.frameRate);
-        if (typeof msg.deviceId === 'string') next.deviceId = msg.deviceId;
-        currentSettings = next;
-        setUiFromSettings();
-        saveSettings();
-        await applyCameraSettings(true);
+        if ([15, 24, 30].includes(Number(msg.frameRate))) patch.frameRate = Number(msg.frameRate);
+        if (typeof msg.deviceId === 'string') patch.deviceId = msg.deviceId;
+        setUiFromSettings({ ...store.getState().settings, ...patch });
+        await applyCameraSettings(patch);
       }
-      if (msg.type === 'getStatus') {
-        updateActualUi();
-      }
+      if (msg.type === 'getStatus') updateActualUi();
     });
     conn.on('close', () => {
       if (dataConn === conn) dataConn = null;
       els.hint.textContent = 'Dashboard control channel disconnected.';
     });
-    conn.on('error', (err) => console.warn('[camera] data conn error', err));
+    conn.on('error', () => {});
+  }
+
+  function ensurePeer() {
+    if (peer || !peerConfig || !targetPeerId) return Promise.resolve(peer);
+    return new Promise((resolve, reject) => {
+      const p = new window.Peer(undefined, {
+        host: peerConfig.peer?.host || window.location.hostname,
+        port: peerConfig.peer?.port || 443,
+        path: peerConfig.peer?.path || '/peerjs',
+        secure: peerConfig.peer?.secure !== false,
+        config: { iceServers: peerConfig.iceServers || [] },
+        debug: 0
+      });
+      const timeout = setTimeout(() => {
+        try { p.destroy(); } catch (_) {}
+        reject(new Error('Signaling connection timed out.'));
+      }, 15000);
+      p.on('open', () => { clearTimeout(timeout); peer = p; resolve(p); });
+      p.on('error', (err) => {
+        clearTimeout(timeout);
+        if (!peer) reject(new Error('Signaling error: ' + (err && err.type ? err.type : 'connection failed')));
+      });
+      p.on('disconnected', () => { try { p.reconnect(); } catch (_) {} });
+    });
   }
 
   async function verifyToken() {
-    if (!token || !targetPeerId) {
-      throw new Error('Missing camera link parameters. Scan a fresh QR code from the dashboard.');
-    }
-    const res = await fetch(`/api/camera/verify?token=${encodeURIComponent(token)}&peer=${encodeURIComponent(targetPeerId)}`, {
-      method: 'GET',
+    const qsAppend = deepLinkDeviceId ? `&device=${encodeURIComponent(deepLinkDeviceId)}` : '';
+    const res = await fetch(`/api/camera/verify?token=${encodeURIComponent(token)}&peer=${encodeURIComponent(targetPeerId)}${qsAppend}`, {
       credentials: 'same-origin'
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || 'Invalid or expired camera link.');
-    }
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Invalid or expired camera link.');
     return data;
   }
 
@@ -387,113 +266,220 @@
     return data;
   }
 
-  async function startPeer(config) {
-    return new Promise((resolve, reject) => {
-      const peerConfig = {
-        host: config.peer?.host || window.location.hostname,
-        port: config.peer?.port || 443,
-        path: config.peer?.path || '/peerjs',
-        secure: config.peer?.secure !== false,
-        config: { iceServers: config.iceServers || [] },
-        debug: 0
-      };
-      const p = new window.Peer(undefined, peerConfig);
-      const timeout = setTimeout(() => {
-        try { p.destroy(); } catch (_) {}
-        reject(new Error('Signaling connection timed out.'));
-      }, 15000);
+  function renderStoreState(evt) {
+    const s = evt.state;
+    if (s.identity) els.mobileDeviceId.textContent = s.identity.deviceId;
+    els.targetPeer.textContent = targetPeerId || '—';
+    els.motionCount.textContent = String(s.motion.detectedCount || 0);
+    els.hudLatency.textContent = s.latencyMs != null ? `${s.latencyMs} ms` : '— ms';
+    els.hudOnline.textContent = s.online ? 'ONLINE' : 'OFFLINE';
 
-      p.on('open', (id) => {
-        clearTimeout(timeout);
-        resolve(p);
-      });
-      p.on('error', (err) => {
-        clearTimeout(timeout);
-        console.error('[camera] peer error', err);
-        reject(new Error('Signaling error: ' + (err && err.type ? err.type : 'connection failed')));
-      });
-      p.on('disconnected', () => {
-        try { p.reconnect(); } catch (_) {}
-      });
-    });
+    const bannerNeedsAction = ['paused', 'reconnecting', 'error'].includes(s.status);
+    els.reconnectBanner.hidden = !bannerNeedsAction;
+    if (bannerNeedsAction) {
+      const name = s.identity?.name || 'this device';
+      if (s.status === 'paused') {
+        els.reconnectBannerTitle.textContent = `Stream paused — ${name}`;
+        els.reconnectBannerText.textContent = 'Tab was backgrounded or closed. Tap to resume the same device.';
+      } else if (s.status === 'reconnecting') {
+        els.reconnectBannerTitle.textContent = `Reconnecting ${name}`;
+        els.reconnectBannerText.textContent = s.error || 'Attempting to restore camera and heartbeat…';
+      } else {
+        els.reconnectBannerTitle.textContent = `Reconnect ${name}`;
+        els.reconnectBannerText.textContent = s.error || 'Camera needs permission or a retry.';
+      }
+      els.hud.hidden = true;
+    } else {
+      els.hud.hidden = s.status !== 'streaming';
+    }
+
+    if (s.status === 'streaming') {
+      hideOverlay();
+      setStatus('live', 'LIVE', verified ? 'Camera is streaming to the dashboard.' : 'Mobile camera active. Motion alerts report to command.');
+      showError('');
+      els.hud.hidden = false;
+    } else if (s.status === 'acquiring') {
+      showOverlay('Starting camera…');
+      setStatus('warn', 'ACQUIRING', 'Requesting camera access…');
+    } else if (s.status === 'paused') {
+      showOverlay('Stream paused. Tap Reconnect to resume.');
+      setStatus('warn', 'PAUSED', 'Tab was backgrounded or closed. Tap to resume.');
+    } else if (s.status === 'reconnecting') {
+      showOverlay('Reconnecting…');
+      setStatus('warn', 'RECONNECTING', s.error || 'Retrying camera and heartbeat…');
+      showError(s.error || '');
+    } else if (s.status === 'error') {
+      showOverlay(s.error || 'Camera error.');
+      setStatus('error', 'CAMERA ERROR', s.error || 'Could not start camera.');
+      showError(s.error || '');
+    }
+  }
+
+  function renderMotionBox(box) {
+    if (!box) { els.hudMotionBox.hidden = true; return; }
+    els.hudMotionBox.hidden = false;
+    els.hudMotionBox.style.left = `${(box.x * 100).toFixed(2)}%`;
+    els.hudMotionBox.style.top = `${(box.y * 100).toFixed(2)}%`;
+    els.hudMotionBox.style.width = `${(box.w * 100).toFixed(2)}%`;
+    els.hudMotionBox.style.height = `${(box.h * 100).toFixed(2)}%`;
+  }
+
+  async function applyCameraSettings(patch = {}) {
+    if (applying) return;
+    applying = true;
+    els.applyBtn.disabled = true;
+    try {
+      await store.updateSettings(patch);
+      await enumerateCameras();
+      updateActualUi();
+      sendData({ type: 'settings-applied', ok: true, actual: getActualSettings(), settings: { ...store.getState().settings } });
+    } catch (err) {
+      showError(err.message || 'Could not apply camera settings.');
+    } finally {
+      applying = false;
+      els.applyBtn.disabled = false;
+    }
   }
 
   function bindUi() {
-    setUiFromSettings();
-    els.targetPeer.textContent = targetPeerId || '—';
+    store.subscribe((evt) => {
+      if (evt.type === 'init' || evt.type === 'state' || evt.type === 'settings') {
+        setUiFromSettings(evt.state.settings);
+      }
+      if (evt.type === 'stream') {
+        els.preview.srcObject = evt.state.stream;
+        placePeerCall(evt.state.stream);
+        enumerateCameras();
+      }
+      if (evt.type === 'stream-stopped') {
+        els.preview.srcObject = null;
+        try { if (mediaConn) mediaConn.close(); } catch (_) {}
+        mediaConn = null;
+      }
+      if (evt.type === 'motion-box') renderMotionBox(evt.detail);
+      if (evt.type === 'countdown') {
+        els.reconnectCountdown.textContent = evt.detail > 0 ? `Retry in ${evt.detail}s` : 'Retrying now…';
+      } else if (evt.state.status !== 'reconnecting') {
+        els.reconnectCountdown.textContent = '';
+      }
+      renderStoreState(evt);
+    });
 
     els.applyBtn.addEventListener('click', async () => {
-      readUiToSettings();
-      await applyCameraSettings(false);
+      await applyCameraSettings(readUiToSettings());
     });
 
     els.switchBtn.addEventListener('click', async () => {
-      currentSettings.facingMode = currentSettings.facingMode === 'user' ? 'environment' : 'user';
-      currentSettings.deviceId = ''; // facingMode switch should use facingMode, not fixed device
-      setUiFromSettings();
-      saveSettings();
-      await applyCameraSettings(false);
+      const next = store.getState().settings.facingMode === 'user' ? 'environment' : 'user';
+      await applyCameraSettings({ facingMode: next, deviceId: '' });
     });
 
-    els.facing.addEventListener('change', () => { readUiToSettings(); });
-    els.resolution.addEventListener('change', () => { readUiToSettings(); });
-    els.fps.addEventListener('change', () => { readUiToSettings(); });
-    els.device.addEventListener('change', () => { readUiToSettings(); });
+    els.facing.addEventListener('change', readUiToSettings);
+    els.resolution.addEventListener('change', readUiToSettings);
+    els.fps.addEventListener('change', readUiToSettings);
+    els.device.addEventListener('change', readUiToSettings);
+
+    els.motionToggleBtn.addEventListener('click', () => {
+      els.motionDrawer.hidden = !els.motionDrawer.hidden;
+    });
+
+    [els.motionSensitivity, els.motionMinBlob, els.motionCooldown, els.motionThreshold].forEach(input => {
+      input.addEventListener('input', updateMotionLabels);
+    });
+    [els.motionSensitivity, els.motionMinBlob, els.motionCooldown, els.motionThreshold, els.motionEnabled, els.motionRoiEnabled].forEach(input => {
+      input.addEventListener('change', updateMotionLabels);
+    });
+
+    els.saveMotionBtn.addEventListener('click', async () => {
+      const roi = els.motionRoiEnabled.checked ? { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } : null;
+      await store.updateSettings({
+        motionEnabled: els.motionEnabled.checked,
+        sensitivity: Number(els.motionSensitivity.value),
+        minBlobArea: Number(els.motionMinBlob.value),
+        cooldownSec: Number(els.motionCooldown.value),
+        pixelDiffThreshold: Number(els.motionThreshold.value) || 0,
+        roi
+      });
+      els.hint.textContent = 'Motion settings saved to this device and the server.';
+    });
+
+    els.snapshotBtn.addEventListener('click', async () => {
+      const snapshot = store.captureSnapshotDataUrl();
+      if (!snapshot) { showError('Camera is not ready for a snapshot.'); return; }
+      const identity = store.getState().identity;
+      if (!identity) return;
+      try {
+        const res = await fetch('/api/mobile-camera/alert', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'x-device-token': identity.deviceToken },
+          body: JSON.stringify({
+            deviceId: identity.deviceId,
+            type: 'INFO',
+            category: 'MOTION',
+            message: `Manual snapshot from ${identity.name}`,
+            snapshot,
+            timestamp: new Date().toISOString()
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Snapshot upload failed.');
+        els.hint.textContent = 'Snapshot saved to the event log.';
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    els.reconnectNowBtn.addEventListener('click', () => {
+      store.reconnectNow();
+    });
+
+    els.forgetDeviceBtn.addEventListener('click', async () => {
+      if (!window.confirm('Forget this mobile camera identity on this phone?')) return;
+      await store.forgetDevice();
+      window.location.reload();
+    });
   }
 
   async function main() {
     bindUi();
     setStatus('warn', 'VERIFYING', 'Checking secure camera link…');
-    showOverlay('Verifying secure link…');
+    showOverlay('Checking secure camera link…');
 
-    try {
-      await verifyToken();
-      verified = true;
-      setStatus('warn', 'VERIFIED', 'Link verified. Loading camera configuration…');
-      const config = await fetchPeerConfig();
-      setStatus('warn', 'CONNECTING', 'Connecting to signaling server…');
-      peer = await startPeer(config);
-
-      // Accept data connection from dashboard if it initiates (dashboard also connects)
-      peer.on('connection', (conn) => {
-        wireDataConnection(conn);
-      });
-      peer.on('error', (err) => {
-        console.warn('[camera] peer runtime error', err);
-      });
-      peer.on('disconnected', () => {
-        setStatus('warn', 'RECONNECTING', 'Signaling disconnected. Trying to reconnect…');
-        try { peer.reconnect(); } catch (_) {}
-      });
-
-      // Start camera and place call
-      await applyCameraSettings(false);
-
-      // Also open a data channel proactively so dashboard can send settings even before answering details
+    if (token && targetPeerId) {
       try {
-        const conn = peer.connect(targetPeerId, { reliable: true, metadata: { role: 'mobile-camera' } });
-        wireDataConnection(conn);
-      } catch (e) {
-        // receiver may connect back instead
+        await verifyToken();
+        verified = true;
+        setStatus('warn', 'VERIFIED', 'Link verified. Loading signaling configuration…');
+        peerConfig = await fetchPeerConfig();
+        try {
+          await ensurePeer();
+          peer.on('connection', (conn) => wireDataConnection(conn));
+          peer.on('error', () => {});
+          peer.on('disconnected', () => { try { peer.reconnect(); } catch (_) {} });
+          const conn = peer.connect(targetPeerId, { reliable: true, metadata: { role: 'mobile-camera' } });
+          wireDataConnection(conn);
+        } catch (err) {
+          verified = false;
+          els.hint.textContent = 'Live dashboard link unavailable; camera still reports motion to command. ' + err.message;
+        }
+      } catch (err) {
+        verified = false;
+        els.hint.textContent = 'Saved device link expired or was already used. Tap Reconnect to resume with saved identity, or scan a fresh QR from the dashboard.';
+        console.warn('[camera] token verify skipped:', err.message);
       }
-
-      // Periodic actual settings refresh
-      setInterval(updateActualUi, 3000);
-    } catch (err) {
-      console.error('[camera] init failed', err);
-      showError(err.message || 'Failed to start mobile camera.');
-      showOverlay(err.message || 'Failed to start mobile camera.');
-      setStatus('error', 'LINK ERROR', 'This camera link cannot be used.');
+    } else {
+      els.hint.textContent = 'Saved mobile camera mode — motion alerts report to command. Scan the dashboard QR to attach live video.';
     }
+
+    // One-tap resume with preserved deviceId + deviceToken; no QR/IP re-entry needed.
+    await store.start({ deviceId: deepLinkDeviceId });
+
+    setInterval(updateActualUi, 3000);
   }
 
-  // Cleanup
-  window.addEventListener('beforeunload', () => {
-    try { if (mediaConn) mediaConn.close(); } catch (_) {}
-    try { if (dataConn) dataConn.close(); } catch (_) {}
-    try { if (peer) peer.destroy(); } catch (_) {}
-    stopLocalStream();
-  });
-
+  // Browser limitation: on hard tab close the browser terminates getUserMedia
+  // and blocks async disconnect calls. cameraStore stops tracks synchronously
+  // and the server's 25s heartbeat staleness rule marks this mobile device offline.
   main();
 })();

@@ -16,13 +16,25 @@
       <div>
         <p class="eyebrow">AEGIS // COMMAND</p>
         <h1 class="camera-title">Mobile Camera Link</h1>
-        <p class="camera-sub" id="cameraSub">Verifying secure link…</p>
+        <p class="camera-sub" id="cameraSub">Checking saved device…</p>
       </div>
       <div class="camera-status-pill" id="cameraStatusPill">
         <span class="dot dot-offline" id="cameraStatusDot"></span>
-        <span id="cameraStatusText">VERIFYING</span>
+        <span id="cameraStatusText">IDLE</span>
       </div>
     </header>
+
+    <div class="reconnect-banner" id="reconnectBanner" hidden>
+      <div class="reconnect-banner-copy">
+        <strong id="reconnectBannerTitle">Stream paused</strong>
+        <span id="reconnectBannerText">Tap to resume this camera.</span>
+        <span class="mono muted small" id="reconnectCountdown"></span>
+      </div>
+      <div class="reconnect-banner-actions">
+        <button class="btn btn-primary btn-sm" id="reconnectNowBtn">Reconnect</button>
+        <button class="btn btn-secondary btn-sm" id="forgetDeviceBtn">Forget device</button>
+      </div>
+    </div>
 
     <main class="camera-grid">
       <section class="panel camera-preview-panel">
@@ -31,7 +43,7 @@
             <span class="panel-index">M</span>
             <div>
               <h2 class="panel-title">Local Preview</h2>
-              <p class="panel-sub">This device camera is streamed to the operator dashboard</p>
+              <p class="panel-sub">Streamed to the operator dashboard and watched for motion</p>
             </div>
           </div>
           <div class="panel-header-right">
@@ -39,17 +51,25 @@
           </div>
         </div>
         <div class="panel-body">
-          <div class="camera-video-wrap">
+          <div class="camera-video-wrap" id="cameraVideoWrap">
             <video id="localPreview" autoplay playsinline muted></video>
+            <div class="camera-hud" id="cameraHud" hidden>
+              <span class="hud-rec"><span class="hud-rec-dot"></span> REC</span>
+              <span class="hud-metric mono" id="hudLatency">— ms</span>
+              <span class="hud-metric mono" id="hudOnline">OFFLINE</span>
+              <div class="hud-motion-box" id="hudMotionBox" hidden></div>
+            </div>
             <div class="camera-video-overlay" id="cameraOverlay">
               <div class="camera-overlay-msg" id="cameraOverlayMsg">Waiting for camera permission…</div>
             </div>
           </div>
           <div class="camera-stats">
+            <div class="meta-item"><span class="meta-k">DEVICE ID</span><span class="meta-v mono" id="mobileDeviceId">—</span></div>
             <div class="meta-item"><span class="meta-k">TARGET PEER</span><span class="meta-v mono" id="targetPeer">—</span></div>
             <div class="meta-item"><span class="meta-k">ACTUAL RES</span><span class="meta-v mono" id="actualRes">—</span></div>
             <div class="meta-item"><span class="meta-k">FPS</span><span class="meta-v mono" id="actualFps">—</span></div>
             <div class="meta-item"><span class="meta-k">CAMERA</span><span class="meta-v mono" id="actualCamera">—</span></div>
+            <div class="meta-item"><span class="meta-k">MOTION EVENTS</span><span class="meta-v mono" id="motionCount">0</span></div>
           </div>
         </div>
       </section>
@@ -102,10 +122,41 @@
           <div class="camera-actions">
             <button class="btn btn-primary" id="applyCameraBtn">Apply / Restart Camera</button>
             <button class="btn btn-secondary" id="switchFacingBtn">Switch Front/Rear</button>
+            <button class="btn btn-secondary" id="motionToggleBtn">Motion Settings</button>
+            <button class="btn btn-secondary" id="snapshotBtn">Capture Snapshot</button>
+          </div>
+
+          <div class="motion-settings" id="motionDrawer" hidden>
+            <p class="eyebrow">MOTION DETECTION</p>
+            <label class="field field-inline">
+              <input type="checkbox" id="motionEnabled" checked />
+              <span>Detect motion and report to command</span>
+            </label>
+            <label class="field">
+              <span>Sensitivity: <b id="sensitivityVal">50</b></span>
+              <input type="range" id="motionSensitivity" min="1" max="100" value="50" />
+            </label>
+            <label class="field">
+              <span>Min blob area: <b id="minBlobVal">18</b> px</span>
+              <input type="range" id="motionMinBlob" min="1" max="300" value="18" />
+            </label>
+            <label class="field">
+              <span>Cooldown: <b id="cooldownVal">5</b> s</span>
+              <input type="range" id="motionCooldown" min="1" max="60" value="5" />
+            </label>
+            <label class="field">
+              <span>Pixel diff threshold (0 = auto): <b id="thresholdVal">28</b></span>
+              <input type="range" id="motionThreshold" min="0" max="120" value="28" />
+            </label>
+            <label class="field field-inline">
+              <input type="checkbox" id="motionRoiEnabled" />
+              <span>Restrict detection to center ROI</span>
+            </label>
+            <button class="btn btn-primary btn-sm" id="saveMotionBtn">Save Motion Settings</button>
           </div>
 
           <div class="camera-note">
-            <p class="muted small">Keep this page open while streaming. If the connection drops, use the dashboard “Reconnect” to issue a new QR link.</p>
+            <p class="muted small">Keep this page open while streaming. Browsers suspend camera access when the tab is closed or fully backgrounded — tap Reconnect to resume with the same saved device identity.</p>
             <p class="muted small" id="cameraHint"></p>
           </div>
 
@@ -117,6 +168,7 @@
 
   <script src="/pwa.js"></script>
   <script src="/vendor/peerjs.min.js"></script>
+  <script src="/cameraStore.js"></script>
   <script src="/camera.js"></script>
 </body>
 </html>

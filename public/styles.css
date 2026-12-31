@@ -1496,6 +1496,27 @@ body::after {
 .camera-controls-body { display: flex; flex-direction: column; gap: 14px; }
 .camera-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .camera-note { padding-top: 4px; }
+[hidden] { display: none !important; }
+.btn-sm { padding: 6px 10px; font-size: 11px; }
+.reconnect-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 12px 14px; margin-bottom: 16px; border: 1px solid #b87a2a; background: #1c1710; border-radius: 6px; }
+.reconnect-banner-copy { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.reconnect-banner-copy strong { color: #ffca7a; }
+.reconnect-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.camera-hud { position: absolute; inset: 0; pointer-events: none; }
+.hud-rec { position: absolute; top: 10px; left: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; background: rgba(0,0,0,0.6); border: 1px solid #d94a4a; border-radius: 4px; color: #ffd7d7; font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
+.hud-rec-dot { width: 7px; height: 7px; border-radius: 50%; background: #ff5252; }
+.hud-metric { position: absolute; top: 10px; padding: 4px 8px; background: rgba(0,0,0,0.6); border: 1px solid #2a3642; border-radius: 4px; color: #8ce8df; font-size: 11px; }
+#hudLatency { right: 10px; }
+#hudOnline { right: 96px; }
+.hud-motion-box { position: absolute; border: 2px solid #ffca7a; background: rgba(255, 202, 122, 0.12); box-shadow: 0 0 12px rgba(255, 202, 122, 0.35); }
+.motion-settings { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid #22303a; border-radius: 6px; background: #0d141c; }
+.field-inline { flex-direction: row; align-items: center; gap: 8px; }
+.motion-settings input[type="range"] { width: 100%; accent-color: #38d6d6; }
+.mobile-device-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid #2a3642; border-radius: 6px; background: #111820; font-size: 13px; }
+.mobile-device-banner strong { color: #8ce8df; }
+.mobile-device-list { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.mobile-device-chip { padding: 3px 7px; border: 1px solid #22303a; border-radius: 4px; font-size: 11px; color: #93a5af; }
+.mobile-device-chip.online { border-color: #2a7d6b; color: #8ce8df; }
 
 @media (max-width: 1100px) {
   .surveillance-grid { grid-template-columns: 1fr; }

@@ -44,6 +44,7 @@
     audioCtx: null,
     user: null,
     csrfToken: null,
+    mobileDevices: [],
     mobile: {
       peer: null,
       call: null,
@@ -163,6 +164,11 @@
     // Mobile camera
     addMobileCameraBtn: $('addMobileCameraBtn'),
     reconnectMobileBtn: $('reconnectMobileBtn'),
+    mobileDeviceBanner: $('mobileDeviceBanner'),
+    mobileDeviceBannerTitle: $('mobileDeviceBannerTitle'),
+    mobileDeviceBannerText: $('mobileDeviceBannerText'),
+    mobileDeviceList: $('mobileDeviceList'),
+    mobileDeviceReconnectBtn: $('mobileDeviceReconnectBtn'),
     mobileSnapshotBtn: $('mobileSnapshotBtn'),
     mobileRecordBtn: $('mobileRecordBtn'),
     mobileSettingsBtn: $('mobileSettingsBtn'),
@@ -1224,6 +1230,7 @@
 
     socket.on('device:update', (device) => {
       renderDevice(device);
+      upsertMobileDevice(device);
     });
 
     socket.on('event:new', (event) => {
@@ -1439,14 +1446,53 @@
     });
     return peer;
   }
-  async function createMobileCameraSession() {
+  function renderMobileDevices() {
+    if (!els.mobileDeviceBanner) return;
+    const devices = state.mobileDevices || [];
+    const active = devices[0];
+    els.mobileDeviceBanner.hidden = !active;
+    if (!active) return;
+    els.mobileDeviceBannerTitle.textContent = `Reconnect ${active.name || active.deviceId}`;
+    els.mobileDeviceBannerText.textContent = active.online
+      ? 'Saved mobile camera online — tap to restore live video without re-pairing.'
+      : 'Saved mobile camera paused — tap to restore with the same device identity.';
+    els.mobileDeviceReconnectBtn.textContent = `Reconnect ${active.name || active.deviceId}`;
+    if (els.mobileDeviceList) {
+      els.mobileDeviceList.innerHTML = devices.map(d =>
+        `<span class="mobile-device-chip ${d.online ? 'online' : ''}">${escapeHtml(d.name || d.deviceId)} · ${d.online ? 'ONLINE' : 'OFFLINE'}</span>`
+      ).join('');
+    }
+  }
+
+  function upsertMobileDevice(device) {
+    if (!device || device.kind !== 'mobile') return;
+    const idx = state.mobileDevices.findIndex(d => d.deviceId === device.deviceId);
+    if (idx >= 0) state.mobileDevices[idx] = device;
+    else state.mobileDevices.unshift(device);
+    renderMobileDevices();
+  }
+
+  async function loadMobileDevices() {
+    try {
+      const devices = await api('/api/devices');
+      state.mobileDevices = (Array.isArray(devices) ? devices : [])
+        .filter(d => d && d.kind === 'mobile')
+        .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+      renderMobileDevices();
+    } catch (_) {}
+  }
+
+  async function createMobileCameraSession(deviceId) {
     try {
       if (!state.config || !state.config.peer) await loadConfig();
       const peer = ensureMobilePeer();
       const peerId = await waitForPeerOpen(peer);
       setMobileStatus('waiting', 'Waiting');
       if (els.mobilePlaceholderText) els.mobilePlaceholderText.textContent = 'Creating secure camera link...';
-      const session = await api('/api/camera/session', { method: 'POST', body: JSON.stringify({ peerId }) });
+      const session = await api('/api/camera/session', {
+        method: 'POST',
+        body: JSON.stringify(deviceId ? { peerId, deviceId } : { peerId })
+      });
       state.mobile.session = session;
       renderMobileQr(session.cameraUrl);
       if (els.mobilePlaceholderText) els.mobilePlaceholderText.textContent = 'Scan this QR code with the phone camera to connect.';
@@ -1821,8 +1867,12 @@
     els.changePasswordForm?.addEventListener('submit', submitChangePassword);
 
     // Mobile camera
-    els.addMobileCameraBtn?.addEventListener('click', createMobileCameraSession);
+    els.addMobileCameraBtn?.addEventListener('click', () => createMobileCameraSession());
     els.reconnectMobileBtn?.addEventListener('click', reconnectMobileCamera);
+    els.mobileDeviceReconnectBtn?.addEventListener('click', () => {
+      const device = state.mobileDevices[0];
+      createMobileCameraSession(device?.deviceId);
+    });
     els.mobileSnapshotBtn?.addEventListener('click', takeMobileSnapshot);
     els.mobileRecordBtn?.addEventListener('click', toggleMobileRecording);
     els.mobileSettingsBtn?.addEventListener('click', () => {
@@ -1912,6 +1962,7 @@
     setFooterStatus('Connecting...');
     await loadConfig();
     await refreshAll();
+    loadMobileDevices();
 
     // Start stream attempt (MJPEG). Frame polling fallback will kick in if needed.
     startStream();

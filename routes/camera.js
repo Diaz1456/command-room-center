@@ -60,6 +60,10 @@ router.post('/session', requireAuth, require('../middleware/auth').requireCsrf, 
     if (!isPeerIdValid(peerId)) {
       return res.status(400).json({ error: 'Invalid peerId.' });
     }
+    const deviceId = String((req.body && req.body.deviceId) || '').trim();
+    if (deviceId && !/^[A-Za-z0-9._:-]{4,128}$/.test(deviceId)) {
+      return res.status(400).json({ error: 'Invalid deviceId.' });
+    }
 
     const jti = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
     const site = getRequestSite(req);
@@ -81,18 +85,20 @@ router.post('/session', requireAuth, require('../middleware/auth').requireCsrf, 
         sub: String(req.user._id),
         peerId,
         site,
-        jti
+        jti,
+        ...(deviceId ? { deviceId } : {})
       },
       getCameraSecret(),
       { expiresIn: expiresInSeconds }
     );
 
-    const cameraUrl = `${site}/camera?token=${encodeURIComponent(token)}&peer=${encodeURIComponent(peerId)}`;
+    const cameraUrl = `${site}/camera?token=${encodeURIComponent(token)}&peer=${encodeURIComponent(peerId)}${deviceId ? `&device=${encodeURIComponent(deviceId)}` : ''}`;
 
     res.json({
       ok: true,
       token,
       peerId,
+      ...(deviceId ? { deviceId } : {}),
       expiresAt: expiresAt.toISOString(),
       expiresInSeconds,
       cameraUrl
@@ -107,12 +113,16 @@ router.post('/session', requireAuth, require('../middleware/auth').requireCsrf, 
 router.get('/verify', verifyLimiter, async (req, res) => {
   const token = String(req.query.token || '');
   const peer = String(req.query.peer || '').trim();
-  if (!token || !peer) return res.status(400).json({ ok: false, error: 'Missing token or peer.' });
+    const device = String(req.query.device || '').trim();
+    if (!token || !peer) return res.status(400).json({ ok: false, error: 'Missing token or peer.' });
 
   try {
     const payload = jwt.verify(token, getCameraSecret());
     if (payload.type !== 'camera') return res.status(401).json({ ok: false, error: 'Invalid token.' });
     if (payload.peerId !== peer) return res.status(401).json({ ok: false, error: 'Token peer mismatch.' });
+    if (payload.deviceId && device && payload.deviceId !== device) {
+      return res.status(401).json({ ok: false, error: 'Token device mismatch.' });
+    }
 
     const session = await CameraSession.findOne({ jti: payload.jti, peerId: payload.peerId });
     if (!session) return res.status(401).json({ ok: false, error: 'Session not found or expired.' });
@@ -133,6 +143,7 @@ router.get('/verify', verifyLimiter, async (req, res) => {
     res.json({
       ok: true,
       peerId: session.peerId,
+      ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
       site: session.site,
       expiresAt: session.expiresAt.toISOString()
     });
